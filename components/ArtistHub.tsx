@@ -5,11 +5,12 @@ import {
   X, Mic2, Shield, User, UploadCloud, Calendar, FileAudio,
   CheckCircle, XCircle, Clock, MoreVertical, Image, Plus,
   Edit, ArrowLeft, Camera, LogOut, ChevronDown, Trash2, ListMusic, Check, Search, Play, Pause, BarChart2, Headphones, Globe, Database, Key, Settings, ChevronUp, Bookmark, FileText, Save,
-  Megaphone, EyeOff, Eye, Info, CalendarClock, GripVertical, Music, ChevronLeft, ChevronRight, Sliders, SlidersHorizontal, ArrowUpDown, MoreHorizontal, Maximize2, ExternalLink, Copy
+  Megaphone, EyeOff, Eye, Info, CalendarClock, GripVertical, Music, ChevronLeft, ChevronRight, Sliders, SlidersHorizontal, ArrowUpDown, MoreHorizontal, Maximize2, ExternalLink, Copy, Loader2, AlertCircle, Download
 } from './Icons.tsx';
 import { DistributionTrack, ReleaseType, ReleaseRequest, ReleaseDraft, Track, ArtistVerificationRequest } from '../types.ts';
 import { CustomSelect } from './CustomSelect.tsx';
-import { SupabaseService, isSupabaseConfigured } from '../services/supabase.ts';
+import { SupabaseService, isSupabaseConfigured, OrphanScanResult, OrphanCleanupResult, AudioCompressionCandidate } from '../services/supabase.ts';
+import { compressAudioUrlToMp3 } from '../utils/audioCompressor.ts';
 import { StorageService } from '../services/storage.ts';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { LyricsSyncModal } from './LyricsSyncModal.tsx';
@@ -135,6 +136,67 @@ export const ArtistHub = () => {
   const [modTab, setModTab] = useState<'releases' | 'artists' | 'profiles' | 'verification'>('releases');
   const [modSearch, setModSearch] = useState("");
   const [modSortOrder, setModSortOrder] = useState<'newest' | 'oldest'>('newest');
+
+  // Mod Storage Orphan Cleanup State
+  const [orphanPhase, setOrphanPhase] = useState<'idle' | 'scanning' | 'preview' | 'cleaning' | 'done' | 'error'>('idle');
+  const [orphanScan, setOrphanScan] = useState<OrphanScanResult | null>(null);
+  const [orphanCleanupProgress, setOrphanCleanupProgress] = useState<{ done: number; total: number } | null>(null);
+  const [orphanCleanupResult, setOrphanCleanupResult] = useState<OrphanCleanupResult | null>(null);
+  const [orphanError, setOrphanError] = useState<string | null>(null);
+  const [showOrphanFilesList, setShowOrphanFilesList] = useState(false);
+
+  // Mod Browser Audio Compression State
+  const [compPhase, setCompPhase] = useState<'idle' | 'loading_queue' | 'queue_ready' | 'running' | 'done' | 'error'>('idle');
+  const [compBitrate, setCompBitrate] = useState<256 | 192 | 160 | 128>(256);
+  const [compLimit, setCompLimit] = useState<number>(2);
+  const [compTargetStorage, setCompTargetStorage] = useState<'both' | 'supabase' | 'filebase'>('both');
+  const [compQueue, setCompQueue] = useState<AudioCompressionCandidate[]>([]);
+  const [compCurrentStatus, setCompCurrentStatus] = useState<{
+    index: number;
+    totalQueue: number;
+    compressedCount: number;
+    trackTitle: string;
+    artistName: string;
+    stage: string;
+    percent: number;
+  } | null>(null);
+  const [compChanged, setCompChanged] = useState<Array<{
+    artistName: string;
+    releaseTitle: string;
+    trackTitle: string;
+    trackId: string;
+    hueq?: string;
+    cover?: string;
+    plays: number;
+    storageBefore: 'supabase' | 'filebase';
+    storageAfter: 'supabase' | 'filebase';
+    sourceFormat: string;
+    oldKbps: number;
+    targetKbps: number;
+    oldSizeBytes: number;
+    newSizeBytes: number;
+    savedBytes: number;
+    savedPercent: number;
+    oldUrl: string;
+    newUrl: string;
+    oldFileDeleted: boolean;
+    durationSec: number;
+    timestamp: string;
+  }>>([]);
+  const [compSkipped, setCompSkipped] = useState<Array<{
+    trackTitle: string;
+    artistName: string;
+    plays: number;
+    reason: string;
+    oldSizeBytes: number;
+  }>>([]);
+  const [compErrors, setCompErrors] = useState<Array<{
+    trackTitle: string;
+    artistName: string;
+    error: string;
+  }>>([]);
+  const [compError, setCompError] = useState<string | null>(null);
+  const compAbortRef = useRef<AbortController | null>(null);
 
   // Verification State
   const [isVerificationModalOpen, setVerificationModalOpen] = useState(false);
@@ -420,6 +482,7 @@ export const ArtistHub = () => {
       if (e) e.stopPropagation();
       const key = getDraftsKey();
       const existing = StorageService.load<ReleaseDraft[]>(key, []);
+      const targetDraft = existing.find(d => d.id === draftId) || drafts.find(d => d.id === draftId);
       const updated = existing.filter(d => d.id !== draftId);
       StorageService.save(key, updated);
       setDrafts(updated);
@@ -427,9 +490,17 @@ export const ArtistHub = () => {
           setActiveDraftId(null);
       }
       if (isSupabaseConfigured()) {
-          SupabaseService.deleteDraft(draftId).catch(err => {
-              console.warn("Cloud delete draft error:", err);
-          });
+          const candidateUrls = targetDraft ? SupabaseService.extractMediaUrlsFromDraft(targetDraft) : [];
+          SupabaseService.deleteDraft(draftId)
+            .then(deleted => {
+                if (deleted && candidateUrls.length > 0) {
+                    return SupabaseService.deleteUnusedMediaUrls(candidateUrls);
+                }
+                return null;
+            })
+            .catch(err => {
+                console.warn("Cloud delete draft error:", err);
+            });
       }
       showNotification(t('draftDeleted'), "info");
   };
@@ -1669,8 +1740,346 @@ export const ArtistHub = () => {
       </div>
   );
 
-  const renderModSettings = () => (
-      <div className={`w-full max-w-md p-8 rounded-xl shadow-2xl animate-zoom-in relative ${
+  const formatBytesMb = (bytes: number): string => {
+      if (!bytes || bytes <= 0) return '0.00 МБ';
+      if (bytes < 1024 * 1024) {
+          return `${(bytes / 1024).toFixed(1)} КБ`;
+      }
+      return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
+  };
+
+  const handleScanOrphanMedia = async () => {
+      setOrphanPhase('scanning');
+      setOrphanError(null);
+      setOrphanCleanupResult(null);
+      setOrphanCleanupProgress(null);
+      setShowOrphanFilesList(false);
+
+      const res = await SupabaseService.scanOrphanedMedia();
+      if (!res.success) {
+          setOrphanError(res.error || 'Не удалось выполнить сканирование хранилищ.');
+          setOrphanPhase('error');
+          return;
+      }
+
+      setOrphanScan(res);
+      setOrphanPhase('preview');
+  };
+
+  const handleCleanOrphanMedia = async () => {
+      if (!orphanScan || orphanScan.orphans.length === 0) return;
+      setOrphanPhase('cleaning');
+      setOrphanError(null);
+      setOrphanCleanupProgress({ done: 0, total: orphanScan.orphans.length });
+
+      try {
+          const result = await SupabaseService.deleteOrphanedMedia(orphanScan.orphans, (done, total) => {
+              setOrphanCleanupProgress({ done, total });
+          });
+          setOrphanCleanupResult(result);
+          setOrphanPhase('done');
+
+          const totalDeleted = result.deletedSupabaseCount + result.deletedFilebaseCount;
+          const totalBytes = result.deletedSupabaseBytes + result.deletedFilebaseBytes;
+          if (totalDeleted > 0) {
+              showNotification(`Удалено файлов: ${totalDeleted} (${formatBytesMb(totalBytes)})`, 'success');
+          } else if (result.failed.length === 0) {
+              showNotification('Все выбранные файлы уже используются или удалены.', 'info');
+          }
+      } catch (err: any) {
+          setOrphanError(err?.message || 'Ошибка при удалении неиспользуемых файлов.');
+          setOrphanPhase('error');
+      }
+  };
+
+  const handleResetOrphanState = () => {
+      setOrphanPhase('idle');
+      setOrphanScan(null);
+      setOrphanCleanupResult(null);
+      setOrphanCleanupProgress(null);
+      setOrphanError(null);
+      setShowOrphanFilesList(false);
+  };
+
+  const handleLoadCompressionQueue = async (storageOverride?: 'both' | 'supabase' | 'filebase') => {
+      const target = storageOverride ?? compTargetStorage;
+      setCompPhase('loading_queue');
+      setCompError(null);
+      try {
+          const queue = await SupabaseService.fetchAudioCompressionQueue(target);
+          setCompQueue(queue);
+          setCompPhase('queue_ready');
+      } catch (err: any) {
+          setCompError(err?.message || 'Не удалось загрузить очередь треков.');
+          setCompPhase('error');
+      }
+  };
+
+  const handleStopCompression = () => {
+      if (compAbortRef.current) {
+          compAbortRef.current.abort();
+      }
+  };
+
+  const handleStartCompression = async () => {
+      const abortCtrl = new AbortController();
+      compAbortRef.current = abortCtrl;
+      setCompError(null);
+      setCompChanged([]);
+      setCompSkipped([]);
+      setCompErrors([]);
+      setCompPhase('running');
+
+      const stageLabels: Record<string, string> = {
+          downloading: 'Скачивание',
+          decoding: 'Декодирование',
+          encoding: 'Сжатие в MP3',
+          uploading: 'Загрузка',
+          updating_db: 'Обновление БД',
+      };
+
+      try {
+          let queue = compQueue;
+          if (queue.length === 0) {
+              queue = await SupabaseService.fetchAudioCompressionQueue(compTargetStorage);
+              setCompQueue(queue);
+          }
+
+          if (queue.length === 0) {
+              setCompPhase('done');
+              return;
+          }
+
+          let compressedCount = 0;
+          const totalBeforeList: typeof compChanged = [];
+
+          for (let i = 0; i < queue.length; i++) {
+              if (abortCtrl.signal.aborted) break;
+              if (compLimit > 0 && compressedCount >= compLimit) break;
+
+              const item = queue[i];
+              setCompCurrentStatus({
+                  index: i + 1,
+                  totalQueue: queue.length,
+                  compressedCount,
+                  trackTitle: item.trackTitle,
+                  artistName: item.artistName,
+                  stage: stageLabels.downloading,
+                  percent: 5,
+              });
+
+              try {
+                  const outcome = await compressAudioUrlToMp3(item.url, {
+                      targetKbps: compBitrate,
+                      minSavingsPercent: 3,
+                      signal: abortCtrl.signal,
+                      onProgress: (stage, percent) => {
+                          setCompCurrentStatus({
+                              index: i + 1,
+                              totalQueue: queue.length,
+                              compressedCount,
+                              trackTitle: item.trackTitle,
+                              artistName: item.artistName,
+                              stage: stageLabels[stage] || stage,
+                              percent,
+                          });
+                      },
+                  });
+
+                  if (outcome.status === 'skipped') {
+                      setCompSkipped(prev => [
+                          ...prev,
+                          {
+                              trackTitle: item.trackTitle,
+                              artistName: item.artistName,
+                              plays: item.plays,
+                              reason: outcome.reason || 'Пропущен',
+                              oldSizeBytes: outcome.oldSizeBytes,
+                          },
+                      ]);
+                      continue;
+                  }
+
+                  if (!outcome.compressedBlob) continue;
+
+                  setCompCurrentStatus({
+                      index: i + 1,
+                      totalQueue: queue.length,
+                      compressedCount,
+                      trackTitle: item.trackTitle,
+                      artistName: item.artistName,
+                      stage: stageLabels.uploading,
+                      percent: 99,
+                  });
+
+                  const newUrl = await SupabaseService.uploadCompressedTrackToStorage(
+                      outcome.compressedBlob,
+                      item.storage,
+                      item.trackTitle,
+                      compBitrate
+                  );
+
+                  if (!newUrl) {
+                      throw new Error(`Не удалось загрузить сжатый файл в ${item.storage}`);
+                  }
+
+                  setCompCurrentStatus({
+                      index: i + 1,
+                      totalQueue: queue.length,
+                      compressedCount,
+                      trackTitle: item.trackTitle,
+                      artistName: item.artistName,
+                      stage: stageLabels.updating_db,
+                      percent: 100,
+                  });
+
+                  const replaceRes = await SupabaseService.replaceTrackAudioUrlAndCleanup(
+                      item.url,
+                      item.canonicalKey,
+                      item.storage,
+                      newUrl
+                  );
+
+                  // Update active player/library tracks immediately in UI state
+                  setTracks(prev =>
+                      prev.map(t => (t.url === item.url ? { ...t, url: newUrl } : t))
+                  );
+
+                  compressedCount++;
+                  const changedRecord = {
+                      artistName: item.artistName,
+                      releaseTitle: item.releaseTitle,
+                      trackTitle: item.trackTitle,
+                      trackId: item.trackId,
+                      hueq: item.hueq,
+                      cover: item.cover,
+                      plays: item.plays,
+                      storageBefore: item.storage,
+                      storageAfter: item.storage,
+                      sourceFormat: outcome.sourceFormat,
+                      oldKbps: outcome.estimatedOldKbps,
+                      targetKbps: compBitrate,
+                      oldSizeBytes: outcome.oldSizeBytes,
+                      newSizeBytes: outcome.newSizeBytes || outcome.compressedBlob.size,
+                      savedBytes: outcome.savedBytes || 0,
+                      savedPercent: outcome.savedPercent || 0,
+                      oldUrl: item.url,
+                      newUrl,
+                      oldFileDeleted: replaceRes.oldFileDeleted,
+                      durationSec: outcome.durationSec,
+                      timestamp: new Date().toISOString(),
+                  };
+
+                  totalBeforeList.push(changedRecord);
+                  setCompChanged(prev => [...prev, changedRecord]);
+              } catch (trackErr: any) {
+                  if (trackErr?.name === 'AbortError' || abortCtrl.signal.aborted) {
+                      break;
+                  }
+                  setCompErrors(prev => [
+                      ...prev,
+                      {
+                          trackTitle: item.trackTitle,
+                          artistName: item.artistName,
+                          error: trackErr?.message || String(trackErr),
+                      },
+                  ]);
+              }
+          }
+
+          setCompCurrentStatus(null);
+          setCompPhase('done');
+
+          if (totalBeforeList.length > 0) {
+              const totalSaved = totalBeforeList.reduce((acc, r) => acc + r.savedBytes, 0);
+              showNotification(
+                  `Сжато треков: ${totalBeforeList.length} (сэкономлено ${formatBytesMb(totalSaved)})`,
+                  'success'
+              );
+          } else if (abortCtrl.signal.aborted) {
+              showNotification('Сжатие остановлено модератором.', 'info');
+          } else {
+              showNotification('Нет подходящих треков для сжатия с текущим битрейтом.', 'info');
+          }
+      } catch (err: any) {
+          setCompCurrentStatus(null);
+          setCompError(err?.message || 'Ошибка во время сжатия аудио.');
+          setCompPhase('error');
+      } finally {
+          compAbortRef.current = null;
+      }
+  };
+
+  const handlePreviewCompressedTrack = (item: {
+      trackId: string;
+      trackTitle: string;
+      artistName: string;
+      releaseTitle: string;
+      cover?: string;
+      durationSec: number;
+      newUrl: string;
+      plays: number;
+      hueq?: string;
+  }) => {
+      if (currentTrack?.url === item.newUrl) {
+          togglePlay();
+          return;
+      }
+      const existingTrack = tracks.find(t => t.id === item.trackId || t.url === item.newUrl);
+      const previewTrack: Track = {
+          id: item.trackId,
+          title: item.trackTitle,
+          artist: item.artistName,
+          album: item.releaseTitle,
+          cover: item.cover || existingTrack?.cover || '',
+          genre: existingTrack?.genre || 'Поп',
+          duration: Math.round(item.durationSec) || 180,
+          url: item.newUrl,
+          plays: item.plays,
+          hueq: item.hueq,
+      };
+      playTrack(previewTrack, [previewTrack]);
+  };
+
+  const handleDownloadCompressionReport = () => {
+      const totalBefore = compChanged.reduce((s, r) => s + r.oldSizeBytes, 0);
+      const totalAfter = compChanged.reduce((s, r) => s + r.newSizeBytes, 0);
+      const payload = {
+          generatedAt: new Date().toISOString(),
+          targetBitrateKbps: compBitrate,
+          limit: compLimit === 0 ? 'all' : compLimit,
+          summary: {
+              changedCount: compChanged.length,
+              skippedCount: compSkipped.length,
+              errorCount: compErrors.length,
+              totalBeforeBytes: totalBefore,
+              totalAfterBytes: totalAfter,
+              savedBytes: totalBefore - totalAfter,
+          },
+          changedTracks: compChanged,
+          skippedTracks: compSkipped,
+          errors: compErrors,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `huevify-compress-report-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+  };
+
+  const renderModSettings = () => {
+      const totalOrphanCount = orphanScan ? orphanScan.orphans.length : 0;
+      const totalOrphanBytes = orphanScan ? (orphanScan.supabaseOrphanBytes + orphanScan.filebaseOrphanBytes) : 0;
+      const progressPct = orphanCleanupProgress && orphanCleanupProgress.total > 0
+          ? Math.min(100, Math.round((orphanCleanupProgress.done / orphanCleanupProgress.total) * 100))
+          : 0;
+
+      return (
+      <div className={`w-full max-w-xl p-6 sm:p-8 rounded-xl shadow-2xl animate-zoom-in relative ${
         isLiquidGlass
           ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-3xl max-md:border max-md:border-white/15 max-md:shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.25)] max-md:rounded-2xl md:bg-surface md:border md:border-surface-highlight'
           : 'bg-surface border border-surface-highlight'
@@ -1703,7 +2112,7 @@ export const ArtistHub = () => {
 
               <button
                   onClick={handleModPasswordChange}
-                  className={`bg-primary text-black font-bold py-3 rounded-full hover:scale-105 transition ${
+                  className={`bg-primary text-black font-bold py-3 px-6 rounded-full hover:scale-[1.02] transition whitespace-nowrap shrink-0 ${
                     isLiquidGlass
                       ? 'max-md:shadow-[0_4px_20px_rgba(29,185,84,0.4),inset_0_1px_0_rgba(255,255,255,0.4)] md:shadow-lg md:shadow-primary/20'
                       : 'shadow-lg shadow-primary/20'
@@ -1711,9 +2120,514 @@ export const ArtistHub = () => {
               >
                   {t('updatePass')}
               </button>
+
+              <div className="border-t border-white/10 pt-6 mt-1 flex flex-col gap-4">
+                  <div className="flex items-start justify-between gap-4">
+                      <div>
+                          <h3 className="text-base font-semibold text-white">Очистка хранилищ</h3>
+                          <p className="text-xs text-secondary mt-1 leading-relaxed">
+                              Поиск и удаление неиспользуемых аудиофайлов и обложек в Supabase Storage и Filebase, на которые не ссылается ни один релиз, черновик, плейлист или профиль.
+                          </p>
+                      </div>
+                  </div>
+
+                  {orphanPhase === 'idle' && (
+                      <div className="flex items-center justify-end pt-1">
+                          <button
+                              onClick={handleScanOrphanMedia}
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-sm font-medium transition whitespace-nowrap shrink-0 border border-white/15"
+                          >
+                              <Database size={16} />
+                              <span>Проверить хранилища</span>
+                          </button>
+                      </div>
+                  )}
+
+                  {orphanPhase === 'scanning' && (
+                      <div className="flex items-center gap-3 py-3 text-sm text-secondary">
+                          <Loader2 size={18} className="animate-spin text-primary shrink-0" />
+                          <span>Сканирование Supabase Storage, Filebase S3 и ссылок базы данных...</span>
+                      </div>
+                  )}
+
+                  {orphanPhase === 'error' && (
+                      <div className="flex flex-col gap-3 py-3 border-t border-red-500/30">
+                          <div className="flex items-start gap-2.5 text-sm text-red-400">
+                              <AlertCircle size={18} className="shrink-0 mt-0.5" />
+                              <span>{orphanError || 'Не удалось проверить хранилища.'}</span>
+                          </div>
+                          <div className="flex items-center gap-3 justify-end">
+                              <button
+                                  onClick={handleResetOrphanState}
+                                  className="px-3 py-2 rounded-lg text-xs font-medium text-secondary hover:text-white transition whitespace-nowrap shrink-0"
+                              >
+                                  Скрыть
+                              </button>
+                              <button
+                                  onClick={handleScanOrphanMedia}
+                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition whitespace-nowrap shrink-0 border border-white/15"
+                              >
+                                  Повторить проверку
+                              </button>
+                          </div>
+                      </div>
+                  )}
+
+                  {orphanPhase === 'preview' && orphanScan && (
+                      <div className="flex flex-col gap-4">
+                          {totalOrphanCount === 0 ? (
+                              <div className="flex flex-col gap-3 py-2">
+                                  <div className="flex items-center gap-2.5 text-sm text-primary font-medium">
+                                      <CheckCircle size={18} className="shrink-0" />
+                                      <span>Неиспользуемых файлов не найдено — оба хранилища чистые.</span>
+                                  </div>
+                                  <div className="text-xs text-secondary tabular-nums">
+                                      Проверено в Supabase: {orphanScan.supabaseTotalCount} · в Filebase: {orphanScan.filebaseTotalCount} · активных ссылок в БД: {orphanScan.activeReferenceCount}
+                                  </div>
+                                  <div className="flex items-center justify-end gap-3 pt-1">
+                                      <button
+                                          onClick={handleResetOrphanState}
+                                          className="px-3 py-2 rounded-lg text-xs font-medium text-secondary hover:text-white transition whitespace-nowrap shrink-0"
+                                      >
+                                          Закрыть
+                                      </button>
+                                      <button
+                                          onClick={handleScanOrphanMedia}
+                                          className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition whitespace-nowrap shrink-0 border border-white/15"
+                                      >
+                                          Проверить снова
+                                      </button>
+                                  </div>
+                              </div>
+                          ) : (
+                              <>
+                                  <div className="overflow-x-auto border-y border-white/10">
+                                      <table className="w-full text-left text-xs">
+                                          <thead>
+                                              <tr className="text-secondary border-b border-white/10">
+                                                  <th className="py-2 font-medium">Хранилище</th>
+                                                  <th className="py-2 font-medium text-right">Всего</th>
+                                                  <th className="py-2 font-medium text-right">Мусор</th>
+                                                  <th className="py-2 font-medium text-right">Освободится</th>
+                                              </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-white/5 font-mono tabular-nums">
+                                              <tr>
+                                                  <td className="py-2.5 font-sans text-white">Supabase Storage</td>
+                                                  <td className="py-2.5 text-right text-secondary">{orphanScan.supabaseTotalCount}</td>
+                                                  <td className="py-2.5 text-right text-white">{orphanScan.supabaseOrphanCount}</td>
+                                                  <td className="py-2.5 text-right text-white">{formatBytesMb(orphanScan.supabaseOrphanBytes)}</td>
+                                              </tr>
+                                              <tr>
+                                                  <td className="py-2.5 font-sans text-white">Filebase S3</td>
+                                                  <td className="py-2.5 text-right text-secondary">{orphanScan.filebaseTotalCount}</td>
+                                                  <td className="py-2.5 text-right text-white">{orphanScan.filebaseOrphanCount}</td>
+                                                  <td className="py-2.5 text-right text-white">{formatBytesMb(orphanScan.filebaseOrphanBytes)}</td>
+                                              </tr>
+                                              <tr className="font-semibold text-white">
+                                                  <td className="py-2.5 font-sans">Итого к удалению</td>
+                                                  <td className="py-2.5 text-right text-secondary">{orphanScan.supabaseTotalCount + orphanScan.filebaseTotalCount}</td>
+                                                  <td className="py-2.5 text-right text-red-400">{totalOrphanCount}</td>
+                                                  <td className="py-2.5 text-right text-red-400">{formatBytesMb(totalOrphanBytes)}</td>
+                                              </tr>
+                                          </tbody>
+                                      </table>
+                                  </div>
+
+                                  <div className="flex items-center justify-between text-xs text-secondary">
+                                      <button
+                                          type="button"
+                                          onClick={() => setShowOrphanFilesList(prev => !prev)}
+                                          className="inline-flex items-center gap-1.5 text-secondary hover:text-white transition"
+                                      >
+                                          {showOrphanFilesList ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                          <span>{showOrphanFilesList ? 'Скрыть список файлов' : `Показать список (${totalOrphanCount})`}</span>
+                                      </button>
+                                      <span className="tabular-nums">Активных ссылок в БД: {orphanScan.activeReferenceCount}</span>
+                                  </div>
+
+                                  {showOrphanFilesList && (
+                                      <div className="max-h-40 overflow-y-auto border border-white/10 rounded-lg divide-y divide-white/5 text-[11px] font-mono">
+                                          {orphanScan.orphans.slice(0, 100).map((item, idx) => (
+                                              <div key={`${item.storage}_${item.key}_${idx}`} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                                                  <span className="truncate text-white/90" title={item.key}>
+                                                      {item.storage === 'supabase' ? 'SB' : 'FB'} / {item.key}
+                                                  </span>
+                                                  <span className="text-secondary shrink-0 tabular-nums">{formatBytesMb(item.size)}</span>
+                                              </div>
+                                          ))}
+                                          {orphanScan.orphans.length > 100 && (
+                                              <div className="px-3 py-1.5 text-secondary text-center font-sans">
+                                                  Показаны первые 100 крупнейших файлов из {orphanScan.orphans.length}
+                                              </div>
+                                          )}
+                                      </div>
+                                  )}
+
+                                  <div className="flex items-center justify-end gap-3 pt-1">
+                                      <button
+                                          onClick={handleResetOrphanState}
+                                          className="px-4 py-2 rounded-lg text-xs font-medium text-secondary hover:text-white transition whitespace-nowrap shrink-0"
+                                      >
+                                          Отмена
+                                      </button>
+                                      <button
+                                          onClick={handleCleanOrphanMedia}
+                                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
+                                      >
+                                          <Trash2 size={14} />
+                                          <span>Удалить неиспользуемое ({totalOrphanCount})</span>
+                                      </button>
+                                  </div>
+                              </>
+                          )}
+                      </div>
+                  )}
+
+                  {orphanPhase === 'cleaning' && (
+                      <div className="flex flex-col gap-2.5 py-2">
+                          <div className="flex items-center justify-between text-xs text-secondary tabular-nums">
+                              <span className="inline-flex items-center gap-2 text-white">
+                                  <Loader2 size={15} className="animate-spin text-primary" />
+                                  Удаление неиспользуемых файлов...
+                              </span>
+                              <span className="font-mono">
+                                  {orphanCleanupProgress ? `${orphanCleanupProgress.done} / ${orphanCleanupProgress.total} (${progressPct}%)` : '...'}
+                              </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                  className="h-full bg-primary transition-all duration-150"
+                                  style={{ width: `${progressPct}%` }}
+                              />
+                          </div>
+                      </div>
+                  )}
+
+                  {orphanPhase === 'done' && orphanCleanupResult && (
+                      <div className="flex flex-col gap-3 py-2">
+                          <div className="flex items-start gap-2.5 text-sm text-primary font-medium">
+                              <CheckCircle size={18} className="shrink-0 mt-0.5" />
+                              <div>
+                                  <div>Очистка завершена</div>
+                                  <div className="text-xs text-secondary font-normal mt-1 tabular-nums">
+                                      Supabase: удалено {orphanCleanupResult.deletedSupabaseCount} ({formatBytesMb(orphanCleanupResult.deletedSupabaseBytes)})
+                                      {' · '}
+                                      Filebase: удалено {orphanCleanupResult.deletedFilebaseCount} ({formatBytesMb(orphanCleanupResult.deletedFilebaseBytes)})
+                                      {orphanCleanupResult.skippedActiveCount > 0 ? ` · Пропущено активных: ${orphanCleanupResult.skippedActiveCount}` : ''}
+                                  </div>
+                              </div>
+                          </div>
+
+                          {orphanCleanupResult.failed.length > 0 && (
+                              <div className="text-xs text-red-400 flex items-start gap-2 pt-1">
+                                  <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                                  <span>
+                                      Не удалось удалить {orphanCleanupResult.failed.length} файл(ов): {orphanCleanupResult.failed[0].error}
+                                  </span>
+                              </div>
+                          )}
+
+                          <div className="flex items-center justify-end gap-3 pt-1">
+                              <button
+                                  onClick={handleResetOrphanState}
+                                  className="px-3 py-2 rounded-lg text-xs font-medium text-secondary hover:text-white transition whitespace-nowrap shrink-0"
+                              >
+                                  Готово
+                              </button>
+                              <button
+                                  onClick={handleScanOrphanMedia}
+                                  className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition whitespace-nowrap shrink-0 border border-white/15"
+                              >
+                                  Проверить снова
+                              </button>
+                          </div>
+                      </div>
+                  )}
+              </div>
+
+              <div className="border-t border-white/10 pt-6 mt-1 flex flex-col gap-4">
+                  <div>
+                      <h3 className="text-base font-semibold text-white">Сжатие старых аудиотреков</h3>
+                      <p className="text-xs text-secondary mt-1 leading-relaxed">
+                          Перекодирование тяжёлых треков в MP3 прямо в браузере (сначала наименее популярные по прослушиваниям). Изображения и обложки не сжимаются.
+                      </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="flex flex-col gap-1.5">
+                          <span className="text-secondary font-medium">Битрейт MP3</span>
+                          <div className="flex items-center gap-1 p-1 rounded-lg bg-white/5 border border-white/10">
+                              {([256, 192, 160, 128] as const).map(kbps => (
+                                  <button
+                                      key={kbps}
+                                      type="button"
+                                      disabled={compPhase === 'running'}
+                                      onClick={() => setCompBitrate(kbps)}
+                                      className={`flex-1 py-1.5 px-1.5 rounded-md font-mono tabular-nums transition whitespace-nowrap ${
+                                          compBitrate === kbps
+                                              ? 'bg-primary text-black font-bold'
+                                              : 'text-secondary hover:text-white'
+                                      } disabled:opacity-50`}
+                                  >
+                                      {kbps}k
+                                  </button>
+                              ))}
+                          </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                          <span className="text-secondary font-medium">Лимит за запуск</span>
+                          <div className="flex items-center gap-1 p-1 rounded-lg bg-white/5 border border-white/10">
+                              {[
+                                  { val: 1, label: '1' },
+                                  { val: 2, label: '2' },
+                                  { val: 5, label: '5' },
+                                  { val: 0, label: 'Все' },
+                              ].map(opt => (
+                                  <button
+                                      key={opt.val}
+                                      type="button"
+                                      disabled={compPhase === 'running'}
+                                      onClick={() => setCompLimit(opt.val)}
+                                      className={`flex-1 py-1.5 px-1.5 rounded-md font-mono tabular-nums transition whitespace-nowrap ${
+                                          compLimit === opt.val
+                                              ? 'bg-white text-black font-bold'
+                                              : 'text-secondary hover:text-white'
+                                      } disabled:opacity-50`}
+                                  >
+                                      {opt.label}
+                                  </button>
+                              ))}
+                          </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                          <span className="text-secondary font-medium">Хранилище</span>
+                          <div className="flex items-center gap-1 p-1 rounded-lg bg-white/5 border border-white/10">
+                              {[
+                                  { val: 'both' as const, label: 'Оба' },
+                                  { val: 'supabase' as const, label: 'SB' },
+                                  { val: 'filebase' as const, label: 'FB' },
+                              ].map(opt => (
+                                  <button
+                                      key={opt.val}
+                                      type="button"
+                                      disabled={compPhase === 'running'}
+                                      onClick={() => {
+                                          setCompTargetStorage(opt.val);
+                                          if (compPhase === 'queue_ready') {
+                                              handleLoadCompressionQueue(opt.val);
+                                          } else {
+                                              setCompQueue([]);
+                                          }
+                                      }}
+                                      className={`flex-1 py-1.5 px-1.5 rounded-md transition whitespace-nowrap ${
+                                          compTargetStorage === opt.val
+                                              ? 'bg-white text-black font-bold'
+                                              : 'text-secondary hover:text-white'
+                                      } disabled:opacity-50`}
+                                  >
+                                      {opt.label}
+                                  </button>
+                              ))}
+                          </div>
+                      </div>
+                  </div>
+
+                  {compPhase === 'loading_queue' && (
+                      <div className="flex items-center gap-2.5 py-2 text-xs text-secondary">
+                          <Loader2 size={16} className="animate-spin text-primary shrink-0" />
+                          <span>Загрузка списка треков и статистики прослушиваний...</span>
+                      </div>
+                  )}
+
+                  {compPhase === 'error' && (
+                      <div className="flex items-start gap-2.5 py-2 text-xs text-red-400">
+                          <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                          <span>{compError || 'Ошибка загрузки очереди треков.'}</span>
+                      </div>
+                  )}
+
+                  {compQueue.length > 0 && compPhase === 'queue_ready' && (
+                      <div className="flex flex-col gap-2">
+                          <div className="flex items-center justify-between text-xs text-secondary tabular-nums">
+                              <span>В очереди: {compQueue.length} треков (от наименее популярных)</span>
+                              <span>Первые {Math.min(compLimit || compQueue.length, compQueue.length)} в списке:</span>
+                          </div>
+                          <div className="max-h-40 overflow-y-auto border border-white/10 rounded-lg divide-y divide-white/5 text-xs">
+                              {compQueue.slice(0, compLimit > 0 ? Math.max(compLimit, 5) : 15).map((item, idx) => (
+                                  <div key={item.canonicalKey} className="flex items-center justify-between gap-3 px-3 py-2">
+                                      <div className="min-w-0">
+                                          <div className="truncate text-white font-medium">
+                                              <span className="text-secondary font-mono mr-2">{idx + 1}.</span>
+                                              {item.artistName} — {item.trackTitle}
+                                          </div>
+                                          <div className="text-[11px] text-secondary truncate">
+                                              {item.releaseTitle} · {item.storage === 'supabase' ? 'Supabase' : 'Filebase'}
+                                              {item.hueq ? ` · ${item.hueq}` : ''}
+                                          </div>
+                                      </div>
+                                      <span className="text-[11px] text-secondary font-mono tabular-nums shrink-0">
+                                          {item.plays} просл.
+                                      </span>
+                                  </div>
+                              ))}
+                          </div>
+                      </div>
+                  )}
+
+                  {compPhase === 'running' && compCurrentStatus && (
+                      <div className="flex flex-col gap-2 py-2 border-y border-white/10">
+                          <div className="flex items-center justify-between gap-3 text-xs">
+                              <span className="inline-flex items-center gap-2 text-white truncate">
+                                  <Loader2 size={15} className="animate-spin text-primary shrink-0" />
+                                  <span className="truncate">
+                                      {compCurrentStatus.stage}: {compCurrentStatus.artistName} — {compCurrentStatus.trackTitle}
+                                  </span>
+                              </span>
+                              <span className="font-mono tabular-nums text-secondary shrink-0">
+                                  {compCurrentStatus.percent}%
+                              </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                  className="h-full bg-primary transition-all duration-150"
+                                  style={{ width: `${compCurrentStatus.percent}%` }}
+                              />
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-secondary font-mono tabular-nums">
+                              <span>
+                                  Проверено: {compCurrentStatus.index} / {compCurrentStatus.totalQueue}
+                              </span>
+                              <span>
+                                  Сжато: {compCurrentStatus.compressedCount}{compLimit > 0 ? ` / ${compLimit}` : ''}
+                              </span>
+                          </div>
+                      </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+                      {compPhase !== 'running' ? (
+                          <>
+                              <button
+                                  type="button"
+                                  onClick={() => handleLoadCompressionQueue()}
+                                  disabled={compPhase === 'loading_queue'}
+                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-medium transition whitespace-nowrap shrink-0 border border-white/15 disabled:opacity-50"
+                              >
+                                  <ListMusic size={14} />
+                                  <span>{compQueue.length > 0 ? 'Обновить очередь' : 'Показать очередь'}</span>
+                              </button>
+                              <button
+                                  type="button"
+                                  onClick={handleStartCompression}
+                                  disabled={compPhase === 'loading_queue'}
+                                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-black text-xs font-bold hover:brightness-110 transition whitespace-nowrap shrink-0 disabled:opacity-50"
+                              >
+                                  <Sliders size={14} />
+                                  <span>
+                                      Сжать {compLimit > 0 ? `до ${compLimit} треков` : 'все треки'} ({compBitrate}k)
+                                  </span>
+                              </button>
+                          </>
+                      ) : (
+                          <button
+                              type="button"
+                              onClick={handleStopCompression}
+                              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition whitespace-nowrap shrink-0"
+                          >
+                              <X size={14} />
+                              <span>Остановить</span>
+                          </button>
+                      )}
+                  </div>
+
+                  {(compChanged.length > 0 || compSkipped.length > 0 || compErrors.length > 0) && (
+                      <div className="flex flex-col gap-3 pt-2 border-t border-white/10">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="text-white font-medium tabular-nums">
+                                  Изменено треков: {compChanged.length}
+                                  {compSkipped.length > 0 ? ` · Пропущено: ${compSkipped.length}` : ''}
+                                  {compErrors.length > 0 ? ` · Ошибок: ${compErrors.length}` : ''}
+                              </span>
+                              {compChanged.length > 0 && (
+                                  <button
+                                      type="button"
+                                      onClick={handleDownloadCompressionReport}
+                                      className="inline-flex items-center gap-1.5 text-primary hover:underline font-medium whitespace-nowrap shrink-0"
+                                  >
+                                      <Download size={13} />
+                                      <span>Скачать отчёт (.json)</span>
+                                  </button>
+                              )}
+                          </div>
+
+                          {compChanged.length > 0 && (
+                              <div className="max-h-56 overflow-y-auto border border-white/10 rounded-lg divide-y divide-white/5 text-xs">
+                                  {compChanged.map((item, idx) => {
+                                      const isPlayingPreview = currentTrack?.url === item.newUrl && isPlaying;
+                                      return (
+                                          <div key={`${item.trackId}_${idx}`} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                                              <div className="flex items-center gap-2.5 min-w-0">
+                                                  <button
+                                                      type="button"
+                                                      onClick={() => handlePreviewCompressedTrack(item)}
+                                                      title="Прослушать сжатый трек"
+                                                      className="w-7 h-7 rounded-full bg-white/10 hover:bg-primary hover:text-black text-white flex items-center justify-center shrink-0 transition"
+                                                  >
+                                                      {isPlayingPreview ? <Pause size={13} /> : <Play size={13} />}
+                                                  </button>
+                                                  <div className="min-w-0">
+                                                      <div className="truncate text-white font-medium">
+                                                          {item.artistName} — {item.trackTitle}
+                                                      </div>
+                                                      <div className="text-[11px] text-secondary truncate tabular-nums">
+                                                          {item.releaseTitle} · {item.plays} просл. · {item.sourceFormat.toUpperCase()} {item.oldKbps || '?'}k → MP3 {item.targetKbps}k
+                                                      </div>
+                                                  </div>
+                                              </div>
+                                              <div className="text-right shrink-0 font-mono tabular-nums">
+                                                  <div className="text-primary font-semibold">-{item.savedPercent}%</div>
+                                                  <div className="text-[11px] text-secondary">
+                                                      {formatBytesMb(item.oldSizeBytes)} → {formatBytesMb(item.newSizeBytes)}
+                                                  </div>
+                                              </div>
+                                          </div>
+                                      );
+                                  })}
+                              </div>
+                          )}
+
+                          {compSkipped.length > 0 && (
+                              <div className="max-h-28 overflow-y-auto border border-white/10 rounded-lg divide-y divide-white/5 text-[11px] text-secondary">
+                                  {compSkipped.map((sk, idx) => (
+                                      <div key={`${sk.trackTitle}_${idx}`} className="flex items-center justify-between gap-2 px-3 py-1.5">
+                                          <span className="truncate">
+                                              Пропуск: {sk.artistName} — {sk.trackTitle} ({sk.plays} просл.)
+                                          </span>
+                                          <span className="shrink-0">{sk.reason}</span>
+                                      </div>
+                                  ))}
+                              </div>
+                          )}
+
+                          {compErrors.length > 0 && (
+                              <div className="max-h-28 overflow-y-auto border border-red-500/30 rounded-lg divide-y divide-red-500/15 text-[11px] text-red-400">
+                                  {compErrors.map((er, idx) => (
+                                      <div key={`${er.trackTitle}_${idx}`} className="px-3 py-1.5">
+                                          {er.artistName} — {er.trackTitle}: {er.error}
+                                      </div>
+                                  ))}
+                              </div>
+                          )}
+                      </div>
+                  )}
+              </div>
           </div>
       </div>
-  );
+      );
+  };
 
   const formatRussianDateTime = (dateString?: string): string => {
       if (!dateString) return '';
@@ -6337,7 +7251,7 @@ export const ArtistHub = () => {
         {view === 'MOD_ALL_RELEASES' && renderModAllReleases()}
         {view === 'MOD_ALL_TRACKS' && renderModAllTracks()}
         {view === 'MOD_SETTINGS' && (
-            <div className="flex items-center justify-center flex-1 overflow-hidden p-4">
+            <div className="flex-1 overflow-y-auto w-full min-h-0 p-4 sm:p-6 flex justify-center items-start">
                 {renderModSettings()}
             </div>
         )}

@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "compress-audio": "node scripts/compress-audio.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1136.0",
+    "@breezystack/lamejs": "^1.2.7",
     "@supabase/supabase-js": "^2.116.0",
     "lucide-react": "^0.344.0",
     "react": "^18.2.0",

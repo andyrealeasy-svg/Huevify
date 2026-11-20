@@ -20,6 +20,52 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured()
   ? createClient(supabaseUrl!, supabaseAnonKey!)
   : null;
 
+export interface OrphanMediaItem {
+  storage: 'supabase' | 'filebase';
+  key: string;
+  url: string;
+  size: number;
+  cid?: string;
+  lastModified?: string;
+}
+
+export interface OrphanScanResult {
+  success: boolean;
+  error?: string;
+  orphans: OrphanMediaItem[];
+  supabaseTotalCount: number;
+  supabaseOrphanCount: number;
+  supabaseOrphanBytes: number;
+  filebaseTotalCount: number;
+  filebaseOrphanCount: number;
+  filebaseOrphanBytes: number;
+  activeReferenceCount: number;
+}
+
+export interface OrphanCleanupResult {
+  deletedSupabaseCount: number;
+  deletedSupabaseBytes: number;
+  deletedFilebaseCount: number;
+  deletedFilebaseBytes: number;
+  skippedActiveCount: number;
+  failed: Array<{ item: OrphanMediaItem; error: string }>;
+}
+
+export interface AudioCompressionCandidate {
+  canonicalKey: string;
+  url: string;
+  storage: 'supabase' | 'filebase';
+  plays: number;
+  artistName: string;
+  releaseTitle: string;
+  trackTitle: string;
+  trackId: string;
+  hueq?: string;
+  cover?: string;
+  releaseIds: string[];
+  draftIds: string[];
+}
+
 export const SupabaseService = {
   isConfigured: isSupabaseConfigured,
 
@@ -652,27 +698,76 @@ export const SupabaseService = {
     }
   },
 
-  async incrementTrackPlay(trackId: string, incrementBy: number = 1, currentBasePlays?: number): Promise<number | null> {
-    if (!supabase) return null;
-    try {
-      const { data, error } = await supabase.rpc('increment_track_play', {
-        p_track_id: trackId,
-        p_increment_by: incrementBy,
-        p_current_base_plays: currentBasePlays ?? 0
-      });
+  async incrementTrackPlay(trackId: string, incrementBy: number = 1, currentBasePlays?: number): Promise<number | null> {
+    if (!supabase || !trackId || !trackId.trim()) return null;
+    const safeIncrement = Math.max(0, Math.round(Number(incrementBy) || 0));
+    const safeBase = Math.max(0, Math.round(Number(currentBasePlays ?? 0) || 0));
 
-      if (error) {
-        console.warn('Supabase incrementTrackPlay error:', error.message);
-        return null;
-      }
+    const fallbackUpsert = async (): Promise<number | null> => {
+      try {
+        const { data: existingRow, error: selectErr } = await supabase
+          .from('track_plays')
+          .select('plays')
+          .eq('track_id', trackId)
+          .maybeSingle();
 
-      const updatedPlays = Number(data);
-      return Number.isFinite(updatedPlays) ? updatedPlays : null;
-    } catch (e) {
-      console.warn('Supabase incrementTrackPlay failed:', e);
-      return null;
-    }
-  },
+        if (selectErr) {
+          console.warn('Supabase incrementTrackPlay fallback select error:', selectErr.message);
+          return null;
+        }
+
+        const remotePlays = existingRow ? Math.max(0, Number(existingRow.plays) || 0) : 0;
+        const nextPlays = Math.max(remotePlays, safeBase) + safeIncrement;
+
+        const { data: upsertedRow, error: upsertErr } = await supabase
+          .from('track_plays')
+          .upsert(
+            {
+              track_id: trackId,
+              plays: nextPlays,
+              updated_at: new Date().toISOString()
+            },
+            { onConflict: 'track_id' }
+          )
+          .select('plays')
+          .maybeSingle();
+
+        if (upsertErr) {
+          console.warn('Supabase incrementTrackPlay fallback upsert error:', upsertErr.message);
+          return null;
+        }
+
+        const finalPlays = Number(upsertedRow?.plays ?? nextPlays);
+        return Number.isFinite(finalPlays) ? finalPlays : nextPlays;
+      } catch (fallbackErr) {
+        console.warn('Supabase incrementTrackPlay fallback failed:', fallbackErr);
+        return null;
+      }
+    };
+
+    try {
+      const { data, error } = await supabase.rpc('increment_track_play', {
+        p_track_id: trackId,
+        p_increment_by: safeIncrement,
+        p_current_base_plays: safeBase
+      });
+
+      if (error) {
+        console.warn('Supabase incrementTrackPlay RPC error, using fallback upsert:', error.message);
+        return await fallbackUpsert();
+      }
+
+      const updatedPlays = Number(data);
+      if (Number.isFinite(updatedPlays)) {
+        return updatedPlays;
+      }
+
+      return await fallbackUpsert();
+    } catch (e) {
+      console.warn('Supabase incrementTrackPlay RPC exception, using fallback upsert:', e);
+      return await fallbackUpsert();
+    }
+  },
 
   async recordPlayLog(trackId: string, userId: string = 'anonymous', playsCount: number = 1, currentBasePlays?: number): Promise<number | null> {
     if (!supabase) return null;
@@ -1227,6 +1322,676 @@ export const SupabaseService = {
     const { data: publicData } = supabase.storage.from(bucketName).getPublicUrl(filePath);
     return publicData.publicUrl;
   },
+
+  extractSupabaseStoragePath(url?: string | null): string | null {
+    if (!url || typeof url !== 'string') return null;
+    const trimmed = url.trim();
+    const match = trimmed.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/media\/([^?#]+)/i);
+    if (!match || !match[1]) return null;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  },
+
+  getMediaCanonicalKey(url?: string | null): string | null {
+    if (!url || typeof url !== 'string') return null;
+    const trimmed = url.trim();
+    if (!trimmed || (!trimmed.startsWith('http://') && !trimmed.startsWith('https://'))) {
+      return null;
+    }
+    const sbPath = this.extractSupabaseStoragePath(trimmed);
+    if (sbPath) return `sb:${sbPath}`;
+    const fbCid = FilebaseService.extractCidFromUrl(trimmed);
+    if (fbCid) return `fb:${fbCid}`;
+    return trimmed;
+  },
+
+  extractMediaUrlsFromRelease(release?: {
+    covers?: string[];
+    tracks?: Array<{ fileUrl?: string; url?: string; cover?: string }>;
+  } | null): string[] {
+    if (!release) return [];
+    const urls: string[] = [];
+    if (Array.isArray(release.covers)) {
+      release.covers.forEach((c) => {
+        if (typeof c === 'string' && /^https?:\/\//i.test(c.trim())) {
+          urls.push(c.trim());
+        }
+      });
+    }
+    if (Array.isArray(release.tracks)) {
+      release.tracks.forEach((t) => {
+        if (!t) return;
+        [t.fileUrl, t.url, t.cover].forEach((u) => {
+          if (typeof u === 'string' && /^https?:\/\//i.test(u.trim())) {
+            urls.push(u.trim());
+          }
+        });
+      });
+    }
+    return Array.from(new Set(urls));
+  },
+
+  extractMediaUrlsFromDraft(draft?: {
+    covers?: string[];
+    tracks?: Array<{ fileUrl?: string; url?: string; cover?: string }>;
+  } | null): string[] {
+    return this.extractMediaUrlsFromRelease(draft);
+  },
+
+  async collectActiveMediaReferences(): Promise<{
+    activeKeys: Set<string>;
+    dbReadSucceeded: boolean;
+    errors: string[];
+  }> {
+    const activeKeys = new Set<string>();
+    const errors: string[] = [];
+    if (!supabase) {
+      return { activeKeys, dbReadSucceeded: false, errors: ['Supabase client is not configured'] };
+    }
+
+    const addUrl = (val?: string | null) => {
+      const key = this.getMediaCanonicalKey(val);
+      if (key) activeKeys.add(key);
+    };
+
+    try {
+      const [
+        releasesRes,
+        draftsRes,
+        artistsRes,
+        usersRes,
+        playlistsRes,
+        profileEditsRes,
+      ] = await Promise.all([
+        supabase.from('releases').select('id, covers, tracks'),
+        supabase.from('release_drafts').select('id, covers, tracks'),
+        supabase.from('artist_accounts').select('id, avatar, artist_pick'),
+        supabase.from('users').select('id, avatar'),
+        supabase.from('playlists').select('id, custom_cover, creator_avatar'),
+        supabase.from('profile_edit_requests').select('id, status, new_avatar'),
+      ]);
+
+      if (releasesRes.error) errors.push(`releases: ${releasesRes.error.message}`);
+      if (draftsRes.error) errors.push(`release_drafts: ${draftsRes.error.message}`);
+      if (artistsRes.error) errors.push(`artist_accounts: ${artistsRes.error.message}`);
+      if (usersRes.error) errors.push(`users: ${usersRes.error.message}`);
+      if (playlistsRes.error) errors.push(`playlists: ${playlistsRes.error.message}`);
+      if (profileEditsRes.error) errors.push(`profile_edit_requests: ${profileEditsRes.error.message}`);
+
+      if (errors.length > 0) {
+        return { activeKeys, dbReadSucceeded: false, errors };
+      }
+
+      (releasesRes.data || []).forEach((row: any) => {
+        this.extractMediaUrlsFromRelease({ covers: row.covers, tracks: row.tracks }).forEach(addUrl);
+      });
+
+      (draftsRes.data || []).forEach((row: any) => {
+        this.extractMediaUrlsFromDraft({ covers: row.covers, tracks: row.tracks }).forEach(addUrl);
+      });
+
+      (artistsRes.data || []).forEach((row: any) => {
+        addUrl(row.avatar);
+        if (row.artist_pick) {
+          try {
+            const pick = typeof row.artist_pick === 'string' ? JSON.parse(row.artist_pick) : row.artist_pick;
+            if (pick && typeof pick === 'object') {
+              addUrl(pick.image);
+              addUrl(pick.cover);
+            }
+          } catch {
+            // ignore non-JSON artist_pick
+          }
+        }
+      });
+
+      (usersRes.data || []).forEach((row: any) => {
+        addUrl(row.avatar);
+      });
+
+      (playlistsRes.data || []).forEach((row: any) => {
+        addUrl(row.custom_cover);
+        addUrl(row.creator_avatar);
+      });
+
+      (profileEditsRes.data || []).forEach((row: any) => {
+        if (row.status === 'PENDING') {
+          addUrl(row.new_avatar);
+        }
+      });
+
+      return { activeKeys, dbReadSucceeded: true, errors: [] };
+    } catch (e: any) {
+      errors.push(e?.message || String(e));
+      return { activeKeys, dbReadSucceeded: false, errors };
+    }
+  },
+
+  async deleteUnusedMediaUrls(candidateUrls: string[]): Promise<{
+    deletedSupabase: number;
+    deletedFilebase: number;
+    skippedActive: number;
+    errors: string[];
+  }> {
+    const result = {
+      deletedSupabase: 0,
+      deletedFilebase: 0,
+      skippedActive: 0,
+      errors: [] as string[],
+    };
+
+    if (!candidateUrls || candidateUrls.length === 0) return result;
+
+    // Deduplicate candidate URLs by canonical key
+    const uniqueByKey = new Map<string, string>();
+    candidateUrls.forEach((raw) => {
+      if (!raw || typeof raw !== 'string') return;
+      const url = raw.trim();
+      const key = this.getMediaCanonicalKey(url);
+      if (!key) return;
+      if (!key.startsWith('sb:') && !key.startsWith('fb:')) return;
+      if (!uniqueByKey.has(key)) {
+        uniqueByKey.set(key, url);
+      }
+    });
+
+    if (uniqueByKey.size === 0) return result;
+
+    const { activeKeys, dbReadSucceeded, errors } = await this.collectActiveMediaReferences();
+    if (!dbReadSucceeded) {
+      result.errors.push(...errors);
+      result.skippedActive = uniqueByKey.size;
+      console.warn('[Storage Cleanup] Aborted media cleanup because active DB references could not be read:', errors);
+      return result;
+    }
+
+    const supabasePaths: string[] = [];
+    const filebaseUrls: string[] = [];
+
+    uniqueByKey.forEach((url, key) => {
+      if (activeKeys.has(key)) {
+        result.skippedActive++;
+        return;
+      }
+      if (key.startsWith('sb:')) {
+        supabasePaths.push(key.slice(3));
+      } else if (key.startsWith('fb:')) {
+        filebaseUrls.push(url);
+      }
+    });
+
+    // Delete from Supabase Storage ('media')
+    if (supabase && supabasePaths.length > 0) {
+      const batchSize = 20;
+      for (let i = 0; i < supabasePaths.length; i += batchSize) {
+        const batch = supabasePaths.slice(i, i + batchSize);
+        try {
+          const { error } = await supabase.storage.from('media').remove(batch);
+          if (error) {
+            result.errors.push(`Supabase remove error: ${error.message}`);
+          } else {
+            result.deletedSupabase += batch.length;
+          }
+        } catch (err: any) {
+          result.errors.push(`Supabase remove exception: ${err?.message || String(err)}`);
+        }
+      }
+    }
+
+    // Delete from Filebase S3 (unpins CID)
+    if (FilebaseService.isConfigured() && filebaseUrls.length > 0) {
+      for (const fbUrl of filebaseUrls) {
+        const res = await FilebaseService.deleteByUrl(fbUrl);
+        if (res.deleted) {
+          result.deletedFilebase++;
+        } else if (res.error && !res.error.includes('not found')) {
+          result.errors.push(`Filebase delete (${fbUrl}): ${res.error}`);
+        }
+      }
+    }
+
+    if (result.deletedSupabase > 0 || result.deletedFilebase > 0) {
+      console.info(
+        `[Storage Cleanup] Removed ${result.deletedSupabase} Supabase file(s) and ${result.deletedFilebase} Filebase file(s) (skipped ${result.skippedActive} still-referenced file(s)).`
+      );
+    }
+
+    return result;
+  },
+
+  async listAllSupabaseMediaObjects(): Promise<Array<{ key: string; url: string; size: number; lastModified?: string }>> {
+    if (!supabase) return [];
+    const files: Array<{ key: string; url: string; size: number; lastModified?: string }> = [];
+    const queue: string[] = [''];
+
+    while (queue.length > 0) {
+      const folder = queue.shift()!;
+      let offset = 0;
+      const limit = 1000;
+
+      while (true) {
+        const { data, error } = await supabase.storage.from('media').list(folder, {
+          limit,
+          offset,
+          sortBy: { column: 'name', order: 'asc' },
+        });
+        if (error) {
+          throw new Error(`Supabase list(${folder || 'root'}) failed: ${error.message}`);
+        }
+        const entries = data || [];
+        for (const item of entries) {
+          if (!item.name || item.name === '.emptyFolderPlaceholder') continue;
+          const fullPath = folder ? `${folder}/${item.name}` : item.name;
+          if (!item.id) {
+            queue.push(fullPath);
+          } else {
+            const { data: publicData } = supabase.storage.from('media').getPublicUrl(fullPath);
+            files.push({
+              key: fullPath,
+              url: publicData.publicUrl,
+              size: Number((item.metadata as any)?.size) || 0,
+              lastModified: item.updated_at || item.created_at || undefined,
+            });
+          }
+        }
+        if (entries.length < limit) break;
+        offset += limit;
+      }
+    }
+
+    return files;
+  },
+
+  async scanOrphanedMedia(): Promise<OrphanScanResult> {
+    const emptyRes: OrphanScanResult = {
+      success: false,
+      orphans: [],
+      supabaseTotalCount: 0,
+      supabaseOrphanCount: 0,
+      supabaseOrphanBytes: 0,
+      filebaseTotalCount: 0,
+      filebaseOrphanCount: 0,
+      filebaseOrphanBytes: 0,
+      activeReferenceCount: 0,
+    };
+
+    if (!supabase) {
+      return { ...emptyRes, error: 'Supabase не подключён' };
+    }
+
+    try {
+      const { activeKeys, dbReadSucceeded, errors } = await this.collectActiveMediaReferences();
+      if (!dbReadSucceeded) {
+        return {
+          ...emptyRes,
+          error: `Не удалось прочитать активные ссылки из БД: ${errors.join(', ')}`,
+        };
+      }
+
+      const [sbObjects, fbObjects] = await Promise.all([
+        this.listAllSupabaseMediaObjects(),
+        FilebaseService.isConfigured() ? FilebaseService.listAllObjects(true) : Promise.resolve([]),
+      ]);
+
+      const orphans: OrphanMediaItem[] = [];
+      let supabaseOrphanCount = 0;
+      let supabaseOrphanBytes = 0;
+      let filebaseOrphanCount = 0;
+      let filebaseOrphanBytes = 0;
+
+      for (const obj of sbObjects) {
+        const canonical = `sb:${obj.key}`;
+        if (!activeKeys.has(canonical)) {
+          orphans.push({
+            storage: 'supabase',
+            key: obj.key,
+            url: obj.url,
+            size: obj.size,
+            lastModified: obj.lastModified,
+          });
+          supabaseOrphanCount++;
+          supabaseOrphanBytes += obj.size;
+        }
+      }
+
+      for (const obj of fbObjects) {
+        if (!obj.cid) continue; // skip if HeadObject didn't return a CID safely
+        const canonical = `fb:${obj.cid}`;
+        if (!activeKeys.has(canonical)) {
+          orphans.push({
+            storage: 'filebase',
+            key: obj.key,
+            cid: obj.cid,
+            url: `https://ipfs.filebase.io/ipfs/${obj.cid}`,
+            size: obj.size,
+            lastModified: obj.lastModified,
+          });
+          filebaseOrphanCount++;
+          filebaseOrphanBytes += obj.size;
+        }
+      }
+
+      orphans.sort((a, b) => b.size - a.size);
+
+      return {
+        success: true,
+        orphans,
+        supabaseTotalCount: sbObjects.length,
+        supabaseOrphanCount,
+        supabaseOrphanBytes,
+        filebaseTotalCount: fbObjects.length,
+        filebaseOrphanCount,
+        filebaseOrphanBytes,
+        activeReferenceCount: activeKeys.size,
+      };
+    } catch (e: any) {
+      return {
+        ...emptyRes,
+        error: e?.message || String(e),
+      };
+    }
+  },
+
+  async deleteOrphanedMedia(
+    orphans: OrphanMediaItem[],
+    onProgress?: (done: number, total: number) => void
+  ): Promise<OrphanCleanupResult> {
+    const result: OrphanCleanupResult = {
+      deletedSupabaseCount: 0,
+      deletedSupabaseBytes: 0,
+      deletedFilebaseCount: 0,
+      deletedFilebaseBytes: 0,
+      skippedActiveCount: 0,
+      failed: [],
+    };
+
+    if (!supabase || orphans.length === 0) return result;
+
+    // Fresh DB re-check right before deleting
+    const { activeKeys, dbReadSucceeded, errors } = await this.collectActiveMediaReferences();
+    if (!dbReadSucceeded) {
+      throw new Error(`Очистка отменена из-за ошибки чтения БД: ${errors.join(', ')}`);
+    }
+
+    const safeSupabase: OrphanMediaItem[] = [];
+    const safeFilebase: OrphanMediaItem[] = [];
+
+    for (const item of orphans) {
+      const canonical =
+        item.storage === 'supabase'
+          ? `sb:${item.key}`
+          : item.cid
+          ? `fb:${item.cid}`
+          : this.getMediaCanonicalKey(item.url);
+
+      if (canonical && activeKeys.has(canonical)) {
+        result.skippedActiveCount++;
+        continue;
+      }
+
+      if (item.storage === 'supabase') safeSupabase.push(item);
+      else safeFilebase.push(item);
+    }
+
+    const total = safeSupabase.length + safeFilebase.length;
+    let done = 0;
+    onProgress?.(0, total);
+
+    const batchSize = 20;
+    for (let i = 0; i < safeSupabase.length; i += batchSize) {
+      const batch = safeSupabase.slice(i, i + batchSize);
+      try {
+        const { error } = await supabase.storage.from('media').remove(batch.map((b) => b.key));
+        if (error) {
+          batch.forEach((item) => result.failed.push({ item, error: error.message }));
+        } else {
+          result.deletedSupabaseCount += batch.length;
+          result.deletedSupabaseBytes += batch.reduce((acc, item) => acc + item.size, 0);
+        }
+      } catch (err: any) {
+        batch.forEach((item) => result.failed.push({ item, error: err?.message || String(err) }));
+      }
+      done += batch.length;
+      onProgress?.(done, total);
+    }
+
+    for (const item of safeFilebase) {
+      try {
+        const ok = await FilebaseService.deleteObjectByKey(item.key);
+        if (ok) {
+          result.deletedFilebaseCount++;
+          result.deletedFilebaseBytes += item.size;
+        } else {
+          result.failed.push({ item, error: 'Не удалось удалить объект из Filebase' });
+        }
+      } catch (err: any) {
+        result.failed.push({ item, error: err?.message || String(err) });
+      }
+      done++;
+      onProgress?.(done, total);
+    }
+
+    return result;
+  },
+
+  async fetchAudioCompressionQueue(
+    targetStorage: 'both' | 'supabase' | 'filebase' = 'both'
+  ): Promise<AudioCompressionCandidate[]> {
+    if (!supabase) throw new Error('Supabase не подключён');
+
+    const [releasesRes, draftsRes, playsRes] = await Promise.all([
+      supabase.from('releases').select('id, artist_name, title, covers, tracks'),
+      supabase.from('release_drafts').select('id, artist_name, title, covers, tracks'),
+      supabase.from('track_plays').select('track_id, plays'),
+    ]);
+
+    if (releasesRes.error) throw new Error(`releases: ${releasesRes.error.message}`);
+    if (draftsRes.error) throw new Error(`release_drafts: ${draftsRes.error.message}`);
+    if (playsRes.error) throw new Error(`track_plays: ${playsRes.error.message}`);
+
+    const playsMap = new Map<string, number>();
+    (playsRes.data || []).forEach((row: any) => {
+      if (row.track_id) {
+        playsMap.set(String(row.track_id), Number(row.plays) || 0);
+      }
+    });
+
+    const resolvePlays = (trk: any, releaseId: string, idx: number): number => {
+      const candidates = [
+        trk?.id,
+        `dist_trk_${releaseId}_${idx}`,
+        trk?.existingHueq,
+        trk?.generatedHueq,
+        ...(Array.isArray(trk?.legacyIds) ? trk.legacyIds : []),
+      ].filter(Boolean);
+
+      let maxPlays = Number(trk?.plays) || 0;
+      for (const id of candidates) {
+        const keyStr = String(id);
+        const val = playsMap.get(keyStr) ?? playsMap.get(keyStr.toUpperCase()) ?? 0;
+        if (val > maxPlays) maxPlays = val;
+      }
+      return maxPlays;
+    };
+
+    const grouped = new Map<string, AudioCompressionCandidate>();
+
+    const register = (sourceType: 'release' | 'draft', row: any, trk: any, idx: number) => {
+      const rawUrl = (trk?.fileUrl || trk?.url || '').trim();
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return;
+
+      const cKey = this.getMediaCanonicalKey(rawUrl);
+      if (!cKey) return;
+      const storage: 'supabase' | 'filebase' | null = cKey.startsWith('sb:')
+        ? 'supabase'
+        : cKey.startsWith('fb:')
+        ? 'filebase'
+        : null;
+
+      if (!storage) return;
+      if (targetStorage !== 'both' && storage !== targetStorage) return;
+
+      const plays = sourceType === 'release' ? resolvePlays(trk, row.id, idx) : 0;
+      const hueq = (trk?.existingHueq || trk?.generatedHueq || '').trim().toUpperCase() || undefined;
+      const cover = (Array.isArray(row.covers) && row.covers[0]) || trk?.cover || undefined;
+
+      let entry = grouped.get(cKey);
+      if (!entry) {
+        entry = {
+          canonicalKey: cKey,
+          url: rawUrl,
+          storage,
+          plays,
+          artistName: trk?.artist || row.artist_name || 'Unknown Artist',
+          releaseTitle: row.title || 'Без названия',
+          trackTitle: trk?.title || 'Без названия',
+          trackId: trk?.id || `dist_trk_${row.id}_${idx}`,
+          hueq,
+          cover,
+          releaseIds: [],
+          draftIds: [],
+        };
+        grouped.set(cKey, entry);
+      }
+
+      if (plays > entry.plays) entry.plays = plays;
+      if (sourceType === 'release' && !entry.releaseIds.includes(row.id)) {
+        entry.releaseIds.push(row.id);
+      } else if (sourceType === 'draft' && !entry.draftIds.includes(row.id)) {
+        entry.draftIds.push(row.id);
+      }
+    };
+
+    (releasesRes.data || []).forEach((rel: any) => {
+      const trks = Array.isArray(rel.tracks) ? rel.tracks : [];
+      trks.forEach((trk: any, idx: number) => register('release', rel, trk, idx));
+    });
+
+    (draftsRes.data || []).forEach((draft: any) => {
+      const trks = Array.isArray(draft.tracks) ? draft.tracks : [];
+      trks.forEach((trk: any, idx: number) => register('draft', draft, trk, idx));
+    });
+
+    return Array.from(grouped.values()).sort((a, b) => {
+      if (a.plays !== b.plays) return a.plays - b.plays;
+      return `${a.artistName} - ${a.trackTitle}`.localeCompare(`${b.artistName} - ${b.trackTitle}`);
+    });
+  },
+
+  async uploadCompressedTrackToStorage(
+    blob: Blob,
+    targetStorage: 'supabase' | 'filebase',
+    titleHint: string,
+    bitrateKbps: number
+  ): Promise<string | null> {
+    const safeHint = `${titleHint || 'track'}_${bitrateKbps}k.mp3`;
+    if (targetStorage === 'filebase' && FilebaseService.isConfigured()) {
+      return await FilebaseService.uploadBlob(blob, 'tracks', safeHint, 'audio/mpeg');
+    }
+    return await this.uploadBlob(blob, 'tracks', safeHint, 'audio/mpeg');
+  },
+
+  async replaceTrackAudioUrlAndCleanup(
+    oldUrl: string,
+    canonicalOldKey: string,
+    oldStorage: 'supabase' | 'filebase',
+    newUrl: string
+  ): Promise<{ updatedReleaseIds: string[]; updatedDraftIds: string[]; oldFileDeleted: boolean }> {
+    if (!supabase) throw new Error('Supabase не подключён');
+
+    // Verify newUrl is reachable before changing DB
+    const checkRes = await fetch(newUrl, { headers: { Range: 'bytes=0-1023' } });
+    if (!checkRes.ok && checkRes.status !== 206) {
+      throw new Error(`Новый файл недоступен (${checkRes.status})`);
+    }
+
+    const updatedReleaseIds: string[] = [];
+    const updatedDraftIds: string[] = [];
+
+    const [relRes, draftRes] = await Promise.all([
+      supabase.from('releases').select('id, tracks'),
+      supabase.from('release_drafts').select('id, tracks'),
+    ]);
+
+    if (relRes.error) throw new Error(`releases select: ${relRes.error.message}`);
+    if (draftRes.error) throw new Error(`release_drafts select: ${draftRes.error.message}`);
+
+    for (const rel of relRes.data || []) {
+      const trks = Array.isArray(rel.tracks) ? rel.tracks : [];
+      let touched = false;
+      const nextTracks = trks.map((t: any) => {
+        if (!t) return t;
+        const keyA = t.fileUrl ? this.getMediaCanonicalKey(t.fileUrl) : null;
+        const keyB = t.url ? this.getMediaCanonicalKey(t.url) : null;
+        if (keyA === canonicalOldKey || keyB === canonicalOldKey) {
+          touched = true;
+          const next = { ...t };
+          if (t.fileUrl && keyA === canonicalOldKey) next.fileUrl = newUrl;
+          if (t.url && keyB === canonicalOldKey) next.url = newUrl;
+          return next;
+        }
+        return t;
+      });
+
+      if (touched) {
+        const { error: updErr } = await supabase
+          .from('releases')
+          .update({ tracks: nextTracks })
+          .eq('id', rel.id);
+        if (updErr) {
+          throw new Error(`Ошибка обновления релиза ${rel.id}: ${updErr.message}`);
+        }
+        updatedReleaseIds.push(rel.id);
+      }
+    }
+
+    for (const draft of draftRes.data || []) {
+      const trks = Array.isArray(draft.tracks) ? draft.tracks : [];
+      let touched = false;
+      const nextTracks = trks.map((t: any) => {
+        if (!t) return t;
+        const keyA = t.fileUrl ? this.getMediaCanonicalKey(t.fileUrl) : null;
+        const keyB = t.url ? this.getMediaCanonicalKey(t.url) : null;
+        if (keyA === canonicalOldKey || keyB === canonicalOldKey) {
+          touched = true;
+          const next = { ...t };
+          if (t.fileUrl && keyA === canonicalOldKey) next.fileUrl = newUrl;
+          if (t.url && keyB === canonicalOldKey) next.url = newUrl;
+          return next;
+        }
+        return t;
+      });
+
+      if (touched) {
+        const { error: updErr } = await supabase
+          .from('release_drafts')
+          .update({ tracks: nextTracks })
+          .eq('id', draft.id);
+        if (updErr) {
+          throw new Error(`Ошибка обновления черновика ${draft.id}: ${updErr.message}`);
+        }
+        updatedDraftIds.push(draft.id);
+      }
+    }
+
+    // Now safely delete old heavy original from its storage
+    let oldFileDeleted = false;
+    if (oldStorage === 'supabase') {
+      const sbPath = this.extractSupabaseStoragePath(oldUrl);
+      if (sbPath) {
+        const { error: rmErr } = await supabase.storage.from('media').remove([sbPath]);
+        oldFileDeleted = !rmErr;
+      }
+    } else if (oldStorage === 'filebase' && FilebaseService.isConfigured()) {
+      const rmRes = await FilebaseService.deleteByUrl(oldUrl);
+      oldFileDeleted = rmRes.deleted;
+    }
+
+    return { updatedReleaseIds, updatedDraftIds, oldFileDeleted };
+  },
 
   // --- TRACK LYRICS (Live synced lyrics table) ---
   async fetchLyricsByHueq(hueq: string): Promise<{ lyrics?: string; syncedLyrics?: LyricsLine[] } | null> {

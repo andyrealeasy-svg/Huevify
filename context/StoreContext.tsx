@@ -2559,7 +2559,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           refreshLibrary(updated);
           showNotification(t('releaseDeleted'), "success");
           if (isSupabaseConfigured()) {
-              SupabaseService.deleteRelease(releaseId).catch(e => console.warn('Supabase delete release error:', e));
+              const candidateUrls = SupabaseService.extractMediaUrlsFromRelease(release);
+              SupabaseService.deleteRelease(releaseId)
+                .then(deleted => {
+                    if (deleted && candidateUrls.length > 0) {
+                        return SupabaseService.deleteUnusedMediaUrls(candidateUrls);
+                    }
+                    return null;
+                })
+                .catch(e => console.warn('Supabase delete release error:', e));
           }
       }
   };
@@ -2598,13 +2606,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       // 4. Force-delete announcement release from releaseRequests
+      const annRequest = releaseRequests.find(r => r.id === annBaseId || r.id === announcementAlbumId);
       const updatedRequests = releaseRequests.filter(r => r.id !== annBaseId && r.id !== announcementAlbumId);
       setReleaseRequests(updatedRequests);
       StorageService.save('huevify_release_requests', updatedRequests);
       notifySync('ARTIST_DATA_UPDATE');
 
       if (isSupabaseConfigured()) {
-          SupabaseService.deleteRelease(annBaseId).catch(e => console.warn('Supabase delete announcement error:', e));
+          const candidateUrls = annRequest ? SupabaseService.extractMediaUrlsFromRelease(annRequest) : [];
+          SupabaseService.deleteRelease(annBaseId)
+            .then(deleted => {
+                if (deleted && candidateUrls.length > 0) {
+                    return SupabaseService.deleteUnusedMediaUrls(candidateUrls);
+                }
+                return null;
+            })
+            .catch(e => console.warn('Supabase delete announcement error:', e));
       }
 
       // 5. Refresh library to delete announcement from state
@@ -2852,7 +2869,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           refreshLibrary(updated);
           notifySync('ARTIST_DATA_UPDATE');
           if (isSupabaseConfigured()) {
-              SupabaseService.deleteRelease(id).catch(e => console.warn('Supabase delete release error:', e));
+              const candidateUrls = SupabaseService.extractMediaUrlsFromRelease(existingReq);
+              SupabaseService.deleteRelease(id)
+                .then(deleted => {
+                    if (deleted && candidateUrls.length > 0) {
+                        return SupabaseService.deleteUnusedMediaUrls(candidateUrls);
+                    }
+                    return null;
+                })
+                .catch(e => console.warn('Supabase delete release error:', e));
           }
           return;
       }

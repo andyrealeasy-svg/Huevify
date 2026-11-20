@@ -113,6 +113,40 @@ CREATE TABLE IF NOT EXISTS public.track_plays (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Atomic RPC function for incrementing track plays using GREATEST(db, client_base) + increment
+CREATE OR REPLACE FUNCTION public.increment_track_play(
+    p_track_id TEXT,
+    p_increment_by BIGINT DEFAULT 1,
+    p_current_base_plays BIGINT DEFAULT 0
+)
+RETURNS BIGINT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_safe_increment BIGINT := GREATEST(0, COALESCE(p_increment_by, 1));
+    v_safe_base BIGINT := GREATEST(0, COALESCE(p_current_base_plays, 0));
+    v_new_plays BIGINT;
+BEGIN
+    IF p_track_id IS NULL OR BTRIM(p_track_id) = '' THEN
+        RETURN NULL;
+    END IF;
+
+    INSERT INTO public.track_plays (track_id, plays, updated_at)
+    VALUES (p_track_id, v_safe_base + v_safe_increment, NOW())
+    ON CONFLICT (track_id) DO UPDATE
+    SET
+        plays = GREATEST(COALESCE(public.track_plays.plays, 0), v_safe_base) + v_safe_increment,
+        updated_at = NOW()
+    RETURNING plays INTO v_new_plays;
+
+    RETURN v_new_plays;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.increment_track_play(TEXT, BIGINT, BIGINT) TO anon, authenticated, service_role;
+
 -- 7. Daily Chart Table
 CREATE TABLE IF NOT EXISTS public.daily_chart (
     track_id TEXT PRIMARY KEY,

@@ -1,4 +1,11 @@
-import { S3Client, PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  DeleteObjectCommand,
+  type ListObjectsV2CommandOutput
+} from '@aws-sdk/client-s3';
 
 const metaEnv = (import.meta as any).env || {};
 const filebaseKey = (metaEnv.VITE_FILEBASE_KEY || 'B5C7C0D1F2CC8AD61258') as string;
@@ -6,6 +13,14 @@ const filebaseSecret = (metaEnv.VITE_FILEBASE_SECRET || 'QF2IFqJocZ9pDN2cDQ7wtsv
 const filebaseBucket = (metaEnv.VITE_FILEBASE_BUCKET || 'huevify-media') as string;
 
 let s3ClientInstance: S3Client | null = null;
+const cidToKeyCache = new Map<string, string>();
+
+export interface FilebaseObjectInfo {
+  key: string;
+  cid: string | null;
+  size: number;
+  lastModified?: string;
+}
 
 function getS3Client(): S3Client {
   if (!s3ClientInstance) {
@@ -24,6 +39,17 @@ function getS3Client(): S3Client {
 export const FilebaseService = {
   isConfigured(): boolean {
     return !!(filebaseKey && filebaseSecret && filebaseBucket);
+  },
+
+  extractCidFromUrl(url?: string | null): string | null {
+    if (!url || typeof url !== 'string') return null;
+    const match = url.trim().match(/^https?:\/\/(?:[^/]*filebase\.io|[^/]*ipfs[^/]*)\/ipfs\/([^/?#]+)/i);
+    return match?.[1] ? match[1].trim() : null;
+  },
+
+  isFilebaseUrl(url?: string | null): boolean {
+    if (!url || typeof url !== 'string') return false;
+    return /^https?:\/\/[^/]*filebase\.io\/ipfs\//i.test(url.trim());
   },
 
   async uploadBlob(
@@ -102,11 +128,121 @@ export const FilebaseService = {
         return null;
       }
 
+      cidToKeyCache.set(cid, filePath);
       const ipfsUrl = `https://ipfs.filebase.io/ipfs/${cid}`;
       return ipfsUrl;
     } catch (err: any) {
       console.error('Filebase upload failed:', err);
       return null;
+    }
+  },
+
+  async listAllObjects(includeMetadata: boolean = true): Promise<FilebaseObjectInfo[]> {
+    if (!this.isConfigured()) return [];
+    const s3 = getS3Client();
+    const rawObjects: Array<{ key: string; size: number; lastModified?: string }> = [];
+    let continuationToken: string | undefined = undefined;
+
+    do {
+      const res: ListObjectsV2CommandOutput = await s3.send(
+        new ListObjectsV2Command({
+          Bucket: filebaseBucket,
+          ContinuationToken: continuationToken,
+          MaxKeys: 1000,
+        })
+      );
+      for (const item of res.Contents || []) {
+        if (!item.Key || item.Key.endsWith('/')) continue;
+        rawObjects.push({
+          key: item.Key,
+          size: Number(item.Size) || 0,
+          lastModified: item.LastModified ? item.LastModified.toISOString() : undefined,
+        });
+      }
+      continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    if (!includeMetadata) {
+      return rawObjects.map((o) => ({ ...o, cid: null }));
+    }
+
+    const results: FilebaseObjectInfo[] = new Array(rawObjects.length);
+    const concurrency = 8;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < rawObjects.length) {
+        const idx = cursor++;
+        const obj = rawObjects[idx];
+        let cid: string | null = null;
+        try {
+          const head = await s3.send(
+            new HeadObjectCommand({
+              Bucket: filebaseBucket,
+              Key: obj.key,
+            })
+          );
+          cid = head.Metadata?.cid || null;
+          if (cid) {
+            cidToKeyCache.set(cid, obj.key);
+          }
+        } catch (err) {
+          console.warn(`Filebase HeadObject failed for ${obj.key}:`, err);
+        }
+        results[idx] = { ...obj, cid };
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, rawObjects.length)) }, () => worker()));
+    return results;
+  },
+
+  async findKeyByCid(cid: string): Promise<string | null> {
+    if (!cid || !this.isConfigured()) return null;
+    const cached = cidToKeyCache.get(cid);
+    if (cached) return cached;
+
+    const all = await this.listAllObjects(true);
+    const found = all.find((item) => item.cid === cid);
+    return found ? found.key : null;
+  },
+
+  async deleteObjectByKey(key: string): Promise<boolean> {
+    if (!key || !this.isConfigured()) return false;
+    try {
+      const s3 = getS3Client();
+      await s3.send(
+        new DeleteObjectCommand({
+          Bucket: filebaseBucket,
+          Key: key,
+        })
+      );
+      for (const [cachedCid, cachedKey] of cidToKeyCache.entries()) {
+        if (cachedKey === key) {
+          cidToKeyCache.delete(cachedCid);
+        }
+      }
+      return true;
+    } catch (err) {
+      console.warn(`Filebase DeleteObject failed for ${key}:`, err);
+      return false;
+    }
+  },
+
+  async deleteByUrl(url: string): Promise<{ deleted: boolean; key?: string; cid?: string; error?: string }> {
+    const cid = this.extractCidFromUrl(url);
+    if (!cid || !this.isConfigured()) {
+      return { deleted: false, error: 'Not a valid Filebase URL or not configured' };
+    }
+    try {
+      const key = await this.findKeyByCid(cid);
+      if (!key) {
+        return { deleted: false, cid, error: 'Object key not found for CID' };
+      }
+      const ok = await this.deleteObjectByKey(key);
+      return ok ? { deleted: true, key, cid } : { deleted: false, key, cid, error: 'DeleteObject failed' };
+    } catch (err: any) {
+      return { deleted: false, cid, error: err?.message || String(err) };
     }
   },
 
