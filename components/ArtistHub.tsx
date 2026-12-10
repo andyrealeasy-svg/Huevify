@@ -1,11 +1,11 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useStore, generateHUEQ, getTrackIdFromHueq } from '../context/StoreContext.tsx';
 import { compressImage } from '../utils/imageCompressor.ts';
 import {
   X, Mic2, Shield, User, UploadCloud, Calendar, FileAudio,
   CheckCircle, XCircle, Clock, MoreVertical, Image, Plus,
   Edit, ArrowLeft, Camera, LogOut, ChevronDown, Trash2, ListMusic, Check, Search, Play, Pause, BarChart2, Headphones, Globe, Database, Key, Settings, ChevronUp, Bookmark, FileText, Save,
-  Megaphone, EyeOff, Eye, Info, CalendarClock, GripVertical, Music, ChevronLeft, ChevronRight, Sliders, SlidersHorizontal, ArrowUpDown, MoreHorizontal, Maximize2, ExternalLink, Copy, Loader2, AlertCircle, Download
+  Megaphone, EyeOff, Eye, Info, CalendarClock, GripVertical, Music, ChevronLeft, ChevronRight, Sliders, SlidersHorizontal, ArrowUpDown, MoreHorizontal, Maximize2, ExternalLink, Copy, Loader2, AlertCircle, Download, RotateCcw
 } from './Icons.tsx';
 import { DistributionTrack, ReleaseType, ReleaseRequest, ReleaseDraft, Track, ArtistVerificationRequest } from '../types.ts';
 import { CustomSelect } from './CustomSelect.tsx';
@@ -15,6 +15,8 @@ import { StorageService } from '../services/storage.ts';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { LyricsSyncModal } from './LyricsSyncModal.tsx';
 import { ArtistVerificationModal } from './ArtistVerificationModal.tsx';
+import { SmartImage } from './SmartImage.tsx';
+import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
 import { formatNumericReleaseDate, formatReleaseDateDisplay, extractReleaseDateParts, getReleaseTimestamp } from '../utils/dateUtils.ts';
 
 type HubView = 'AUTH' | 'ARTIST_DASH' | 'MOD_DASH' | 'DISTRIBUTION' | 'PROFILE_EDIT' | 'ARTIST_PICK' | 'MOD_CREDENTIALS' | 'MOD_ALL_RELEASES' | 'MOD_SETTINGS' | 'MOD_ALL_TRACKS';
@@ -63,7 +65,8 @@ export const ArtistHub = () => {
     deleteRelease, getTrackByHueq, tracks, setTracks, albums, playlists, showNotification, deleteArtistAccount, getTrackCover, getAlbumCover,
     changeArtistPassword, changeModeratorPassword, deleteLegacyTrack, t,
     appSettings, dailyChart, goToArtist,
-    currentTrack, setCurrentTrack, isPlaying, playTrack, togglePlay
+    currentTrack, setCurrentTrack, isPlaying, playTrack, togglePlay,
+    reloadArtistAndModerationData
   } = useStore();
 
   const getLegacyTrackIdsByHueq = (hueq: string): string[] => {
@@ -108,6 +111,8 @@ export const ArtistHub = () => {
   const [distGenre, setDistGenre] = useState<string>("Поп");
   const [distLabel, setDistLabel] = useState("");
   const [distCovers, setDistCovers] = useState<string[]>([]);
+  const [distCoverThumbs, setDistCoverThumbs] = useState<string[]>([]);
+  const [isRefreshingHub, setIsRefreshingHub] = useState(false);
   const [distMainArtists, setDistMainArtists] = useState<string[]>([]);
   const [distMainArtistInput, setDistMainArtistInput] = useState("");
   const [distTracks, setDistTracks] = useState<DistributionTrack[]>([]);
@@ -599,6 +604,208 @@ export const ArtistHub = () => {
       window.addEventListener('beforeunload', handleBeforeUnload);
       return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [distTitle, distTracks, distCovers, distStep, distDate, distTime, distMsg, distGenre, distType, distLabel, distMainArtists, view, activeDraftId]);
+
+  const handleManualHubRefresh = async () => {
+      if (isRefreshingHub) return;
+      setIsRefreshingHub(true);
+      try {
+          await reloadArtistAndModerationData();
+          SupabaseService.processPendingMediaDeletions().catch(() => {});
+          showNotification('Данные и каталог обновлены', 'success');
+      } catch {
+          showNotification('Не удалось обновить данные', 'error');
+      } finally {
+          setIsRefreshingHub(false);
+      }
+  };
+
+  // Precompute memoized lists & 25-item infinite scroll pagination before any conditional return
+  const modDashLists = useMemo(() => {
+      if (!isArtistHubOpen || view !== 'MOD_DASH') {
+          return {
+              pendingReleases: [] as ReleaseRequest[],
+              pendingArtists: [] as typeof artistAccounts,
+              pendingProfileEdits: [] as typeof profileEditRequests,
+              pendingVerificationRequests: [] as typeof verificationRequests,
+              displayReleases: [] as ReleaseRequest[],
+              displayArtists: [] as typeof artistAccounts,
+              displayProfiles: [] as typeof profileEditRequests,
+              displayVerifications: [] as typeof verificationRequests,
+              totalModerationCount: 0
+          };
+      }
+
+      const pendingReleases = releaseRequests.filter(r => (r.status === 'PENDING' || r.deletionRequested));
+      const pendingArtists = artistAccounts.filter(a => a.status === 'PENDING');
+      const pendingProfileEdits = profileEditRequests.filter(r => r.status === 'PENDING');
+      const pendingVerificationRequests = verificationRequests.filter(r => r.status === 'PENDING' || r.status === 'IN_REVIEW');
+
+      const q = modSearch.trim().toLowerCase();
+
+      const displayReleases = pendingReleases.filter(r => {
+          if (!q) return true;
+          return (r.title || '').toLowerCase().includes(q) ||
+                 (r.artistName || '').toLowerCase().includes(q) ||
+                 (r.type || '').toLowerCase().includes(q);
+      });
+      displayReleases.sort((a, b) => {
+          const timeA = new Date(a.submissionTime || a.releaseDate || 0).getTime();
+          const timeB = new Date(b.submissionTime || b.releaseDate || 0).getTime();
+          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
+      });
+
+      const displayArtists = pendingArtists.filter(a => {
+          if (!q) return true;
+          return (a.artistName || '').toLowerCase().includes(q) ||
+                 (a.username || '').toLowerCase().includes(q);
+      });
+
+      const displayProfiles = pendingProfileEdits.filter(r => {
+          if (!q) return true;
+          return (r.artistName || '').toLowerCase().includes(q);
+      });
+      displayProfiles.sort((a, b) => {
+          const timeA = a.id.startsWith('pe_') ? parseInt(a.id.replace('pe_', '')) : 0;
+          const timeB = b.id.startsWith('pe_') ? parseInt(b.id.replace('pe_', '')) : 0;
+          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
+      });
+
+      const displayVerifications = verificationRequests.filter(r => {
+          if (!q) return true;
+          return (r.artistName || '').toLowerCase().includes(q) ||
+                 (r.telegramUsername || '').toLowerCase().includes(q) ||
+                 (r.verificationCode || '').toLowerCase().includes(q) ||
+                 (r.status || '').toLowerCase().includes(q);
+      });
+      displayVerifications.sort((a, b) => {
+          const timeA = new Date(a.submittedAt || 0).getTime();
+          const timeB = new Date(b.submittedAt || 0).getTime();
+          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
+      });
+
+      const totalModerationCount = pendingReleases.length + pendingArtists.length + pendingProfileEdits.length + pendingVerificationRequests.length;
+      return {
+          pendingReleases,
+          pendingArtists,
+          pendingProfileEdits,
+          pendingVerificationRequests,
+          displayReleases,
+          displayArtists,
+          displayProfiles,
+          displayVerifications,
+          totalModerationCount
+      };
+  }, [isArtistHubOpen, view, releaseRequests, artistAccounts, profileEditRequests, verificationRequests, modSearch, modSortOrder]);
+
+  const modAllReleasesMemo = useMemo(() => {
+      if (!isArtistHubOpen || view !== 'MOD_ALL_RELEASES') return [] as any[];
+      const legacyAlbumsAsReleases = albums
+        .filter(a => !a.id.startsWith('dist_alb_') && !releaseRequests.find(r => r.id === a.id))
+        .map(a => ({
+          id: a.id,
+          title: a.title,
+          artistName: a.artist,
+          type: a.type || 'Album',
+          releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
+          status: 'LIVE' as const,
+          covers: a.covers,
+          coverThumbs: a.coverThumbs,
+          label: a.recordLabel,
+          tracks: a.trackIds.map((tid, idx) => {
+              const t = tracks.find(tr => tr.id === tid) ||
+                        tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && tr.artist?.toLowerCase() === a.artist?.toLowerCase());
+              return {
+                  title: t?.title || `Трек ${idx + 1}`,
+                  explicit: t?.explicit || false,
+                  duration: t?.duration || 180,
+                  mainArtists: t?.mainArtists || [],
+                  fileUrl: t?.url || "",
+                  artist: t?.artist || a.artist,
+                  existingHueq: t?.hueq,
+                  generatedHueq: t?.hueq,
+                  isEmpty: false,
+                  isUnreleased: false
+              };
+          })
+      }));
+      return [...releaseRequests, ...legacyAlbumsAsReleases].sort((a, b) => new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime());
+  }, [isArtistHubOpen, view, albums, releaseRequests, tracks]);
+
+  const modAllTracksInput = useMemo(() => {
+      if (!isArtistHubOpen || view !== 'MOD_ALL_TRACKS') return [] as Track[];
+      return tracks;
+  }, [isArtistHubOpen, view, tracks]);
+
+  const myReleasesMemo = useMemo(() => {
+      if (!isArtistHubOpen || !currentArtist || view !== 'ARTIST_DASH') return [] as any[];
+
+      const pendingReleases = releaseRequests.filter(r => r.artistId === currentArtist.id && r.status !== 'LIVE');
+      const liveAlbums = albums
+          .filter(a => a.artist === currentArtist.artistName)
+          .map(a => ({
+              id: a.id,
+              artistId: currentArtist.id,
+              artistName: a.artist,
+              status: 'LIVE' as const,
+              title: a.title,
+              type: (a.type || 'Album') as ReleaseType,
+              genre: 'Pop',
+              label: a.recordLabel || "",
+              covers: a.covers,
+              coverThumbs: a.coverThumbs,
+              additionalMainArtists: a.mainArtists,
+              tracks: a.trackIds.map((tid, idx) => {
+                  const t = tracks.find(tr => tr.id === tid) ||
+                            tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && (tr.artist?.toLowerCase() === a.artist?.toLowerCase() || tr.artist?.toLowerCase() === currentArtist.artistName?.toLowerCase()));
+                  return {
+                      title: t?.title || `Трек ${idx + 1}`,
+                      explicit: t?.explicit || false,
+                      duration: t?.duration || 180,
+                      mainArtists: t?.mainArtists || [],
+                      feat: t?.feat,
+                      existingHueq: t?.hueq,
+                      fileUrl: t?.url || "",
+                      isEmpty: false,
+                      isUnreleased: false
+                  };
+              }),
+              releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
+              submissionTime: new Date().toISOString(),
+              deletionRequested: false
+          }));
+
+      const getReleaseDateTime = (r: { releaseDate?: string; releaseTime?: string; submissionTime?: string }): number => {
+          if (r.releaseDate) {
+              let dateStr = r.releaseDate;
+              if (r.releaseTime && !dateStr.includes('T')) {
+                  dateStr = `${dateStr}T${r.releaseTime}`;
+              }
+              const time = new Date(dateStr).getTime();
+              if (!isNaN(time)) return time;
+              const fallbackTime = new Date(r.releaseDate).getTime();
+              if (!isNaN(fallbackTime)) return fallbackTime;
+          }
+          if (r.submissionTime) {
+              const time = new Date(r.submissionTime).getTime();
+              if (!isNaN(time)) return time;
+          }
+          return 0;
+      };
+
+      return [...pendingReleases, ...liveAlbums].sort((a, b) => {
+          const diff = getReleaseDateTime(b) - getReleaseDateTime(a);
+          if (diff !== 0) return diff;
+          return (new Date(b.submissionTime || 0).getTime()) - (new Date(a.submissionTime || 0).getTime());
+      });
+  }, [isArtistHubOpen, currentArtist, view, releaseRequests, albums, tracks]);
+
+  const paginatedMyReleases = useInfinitePagination(myReleasesMemo, 25, `art_rel:${currentArtist?.id || ''}:${view}`);
+  const paginatedModReleases = useInfinitePagination(modDashLists.displayReleases, 25, `mod_rel:${modSearch}:${modSortOrder}:${modTab}:${view}`);
+  const paginatedModArtists = useInfinitePagination(modDashLists.displayArtists, 25, `mod_art:${modSearch}:${modTab}:${view}`);
+  const paginatedModProfiles = useInfinitePagination(modDashLists.displayProfiles, 25, `mod_prof:${modSearch}:${modSortOrder}:${modTab}:${view}`);
+  const paginatedModVerifications = useInfinitePagination(modDashLists.displayVerifications, 25, `mod_ver:${modSearch}:${modSortOrder}:${modTab}:${view}`);
+  const paginatedModAllReleases = useInfinitePagination(modAllReleasesMemo, 25, `mod_all_rel:${view}`);
+  const paginatedModAllTracks = useInfinitePagination(modAllTracksInput, 25, `mod_all_trk:${view}`);
 
   if (!isArtistHubOpen) return null;
 
@@ -1148,6 +1355,7 @@ export const ArtistHub = () => {
               return t;
           }));
 
+          const finalCoverThumbs = [...distCoverThumbs];
           finalCovers = await Promise.all(distCovers.map(async (c, idx) => {
               if (c && c.startsWith('data:')) {
                   try {
@@ -1159,7 +1367,16 @@ export const ArtistHub = () => {
               }
               return c;
           }));
+
+          const normalizedThumbs = finalCovers.map((_, idx) => finalCoverThumbs[idx] || '');
+          const hasAnyThumbs = normalizedThumbs.some(Boolean);
+          if (hasAnyThumbs) {
+              setDistCoverThumbs(normalizedThumbs);
+          }
       }
+
+      const normalizedCoverThumbs = finalCovers.map((_, idx) => distCoverThumbs[idx] || '');
+      const hasCoverThumbs = normalizedCoverThumbs.some(Boolean);
 
       const payload = {
           title: distTitle,
@@ -1167,6 +1384,7 @@ export const ArtistHub = () => {
           genre: distGenre,
           label: distLabel || (currentArtist?.artistName || distArtistName || "Independent"),
           covers: finalCovers,
+          coverThumbs: hasCoverThumbs ? normalizedCoverThumbs : undefined,
           additionalMainArtists: distMainArtists,
           tracks: finalTracks,
           releaseDate: distDate,
@@ -1225,6 +1443,7 @@ export const ArtistHub = () => {
       setDistLabel("");
       setDistTracks([]);
       setDistCovers([]);
+      setDistCoverThumbs([]);
       setDistMsg("");
       setDistDate("");
       setDistTime("00:00");
@@ -1255,15 +1474,17 @@ export const ArtistHub = () => {
               const compressed = await compressImage(file, 800, 800, 0.85);
               if (compressed) {
                   let finalCover = compressed;
+                  let finalThumb = '';
                   if (isSupabaseConfigured()) {
                       try {
-                          const storageUrl = await SupabaseService.uploadMedia(compressed, 'covers', file.name);
-                          if (storageUrl) finalCover = storageUrl;
+                          const url = await SupabaseService.uploadMedia(compressed, 'covers', file.name);
+                          if (url) finalCover = url;
                       } catch (err) {
                           console.warn('Cover storage upload fallback:', err);
                       }
                   }
                   setDistCovers(prev => [...prev, finalCover]);
+                  setDistCoverThumbs(prev => [...prev, finalThumb]);
               }
           }
       }
@@ -1344,7 +1565,8 @@ export const ArtistHub = () => {
       setDistType(release.type);
       setDistGenre(normalizeClassicGenre(release.genre));
       setDistLabel(release.label || release.recordLabel || "");
-      setDistCovers(release.covers);
+      setDistCovers(release.covers || []);
+      setDistCoverThumbs((release.covers || []).map((_: any, idx: number) => release.coverThumbs?.[idx] || ''));
       setDistMainArtists(release.additionalMainArtists || release.mainArtists || []);
       setDistTracks((release.tracks || []).map((t: any, idx: number) => {
           const hueq = (t.existingHueq || t.generatedHueq || t.hueq || generateHUEQ()).trim().toUpperCase();
@@ -1607,7 +1829,7 @@ export const ArtistHub = () => {
                           <tr key={a.id} className="border-b border-white/5 hover:bg-white/5 transition">
                               <td className="p-4 font-bold">{a.artistName}</td>
                               <td className="p-4 text-sm font-mono">{a.username}</td>
-                              <td className="p-4 text-sm font-mono text-red-400">{a.password}</td>
+                              <td className="p-4 text-sm font-mono text-zinc-400">••••••••</td>
                               <td className="p-4"><span className="text-xs font-bold uppercase">{a.status}</span></td>
                               <td className="p-4 text-right">
                                   <button onClick={() => deleteArtistAccount(a.id)} className="text-secondary hover:text-red-500 transition">
@@ -1623,36 +1845,7 @@ export const ArtistHub = () => {
   );
 
   const renderModAllReleases = () => {
-      const legacyAlbumsAsReleases = albums
-        .filter(a => !a.id.startsWith('dist_alb_') && !releaseRequests.find(r => r.id === a.id))
-        .map(a => ({
-          id: a.id,
-          title: a.title,
-          artistName: a.artist,
-          type: a.type || 'Album',
-          releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
-          status: 'LIVE' as const,
-          covers: a.covers,
-          label: a.recordLabel,
-          tracks: a.trackIds.map((tid, idx) => {
-              const t = tracks.find(tr => tr.id === tid) || 
-                        tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && tr.artist?.toLowerCase() === a.artist?.toLowerCase());
-              return {
-                  title: t?.title || `Трек ${idx + 1}`,
-                  explicit: t?.explicit || false,
-                  duration: t?.duration || 180,
-                  mainArtists: t?.mainArtists || [],
-                  fileUrl: t?.url || "",
-                  artist: t?.artist || a.artist,
-                  existingHueq: t?.hueq,
-                  generatedHueq: t?.hueq,
-                  isEmpty: false,
-                  isUnreleased: false
-              };
-          })
-      }));
-
-      const allDisplayReleases = [...releaseRequests, ...legacyAlbumsAsReleases].sort((a,b) => new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime());
+      const allDisplayReleases = modAllReleasesMemo;
 
       return (
       <div className="w-full h-full flex flex-col p-6 relative animate-fade-in">
@@ -1688,10 +1881,16 @@ export const ArtistHub = () => {
                         {allDisplayReleases.length === 0 && (
                             <tr><td colSpan={6} className="p-8 text-center text-secondary">{t('noReleases')}</td></tr>
                         )}
-                        {allDisplayReleases.map((r: any, idx) => (
-                            <tr key={idx} className="border-b border-white/5 hover:bg-white/5 transition cursor-pointer" onClick={() => setSelectedRelease(r)}>
+                        {paginatedModAllReleases.visibleItems.map((r: any, idx) => (
+                            <tr key={r.id || idx} className="border-b border-white/5 hover:bg-white/5 transition cursor-pointer" onClick={() => setSelectedRelease(r)}>
                                 <td className="p-4 flex items-center gap-3">
-                                    <img src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} className="w-10 h-10 rounded object-cover shadow-sm flex-shrink-0" />
+                                    <SmartImage
+                                        src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"}
+                                        thumbSrc={r.coverThumbs?.[0]}
+                                        useThumb={true}
+                                        alt={r.title}
+                                        className="w-10 h-10 rounded object-cover shadow-sm flex-shrink-0"
+                                    />
                                     <span className="font-bold">{r.title}</span>
                                 </td>
                                 <td className="p-4 font-bold text-sm">{r.artistName}</td>
@@ -1721,6 +1920,9 @@ export const ArtistHub = () => {
                         ))}
                     </tbody>
                 </table>
+                <div ref={paginatedModAllReleases.sentinelRef} className="h-6 flex items-center justify-center">
+                    {paginatedModAllReleases.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
+                </div>
           </div>
       </div>
       );
@@ -1771,12 +1973,12 @@ export const ArtistHub = () => {
                               </td>
                           </tr>
                       )}
-                      {tracks.map(t => {
+                      {paginatedModAllTracks.visibleItems.map(t => {
                           const isTest = t.id.startsWith('t');
                           return (
                           <tr key={t.id} className="border-b border-white/5 hover:bg-white/5 transition">
                               <td className="p-4 flex items-center gap-3">
-                                  <img src={getTrackCover(t)} className="w-8 h-8 rounded object-cover" />
+                                  <SmartImage src={getTrackCover(t)} thumbSrc={t.coverThumb} useThumb={true} alt={t.title} className="w-8 h-8 rounded object-cover" />
                                   <span className="font-bold">{t.title}</span>
                               </td>
                               <td className="p-4 text-sm">{t.artist}</td>
@@ -1795,6 +1997,9 @@ export const ArtistHub = () => {
                       )})}
                   </tbody>
               </table>
+              <div ref={paginatedModAllTracks.sentinelRef} className="h-6 flex items-center justify-center">
+                  {paginatedModAllTracks.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
+              </div>
           </div>
       </div>
   );
@@ -2752,74 +2957,43 @@ export const ArtistHub = () => {
   };
 
   const renderModDash = () => {
-      const pendingReleases = releaseRequests.filter(r => (r.status === 'PENDING' || r.deletionRequested));
-      const pendingArtists = artistAccounts.filter(a => a.status === 'PENDING');
-      const pendingProfileEdits = profileEditRequests.filter(r => r.status === 'PENDING');
-      const pendingVerificationRequests = verificationRequests.filter(r => r.status === 'PENDING' || r.status === 'IN_REVIEW');
-
-      // Releases filtering & sorting
-      let displayReleases = pendingReleases.filter(r => {
-          if (!modSearch.trim()) return true;
-          const q = modSearch.toLowerCase();
-          return (r.title || '').toLowerCase().includes(q) || 
-                 (r.artistName || '').toLowerCase().includes(q) || 
-                 (r.type || '').toLowerCase().includes(q);
-      });
-      displayReleases.sort((a, b) => {
-          const timeA = new Date(a.submissionTime || a.releaseDate || 0).getTime();
-          const timeB = new Date(b.submissionTime || b.releaseDate || 0).getTime();
-          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
-      });
-
-      // Artists filtering & sorting
-      let displayArtists = pendingArtists.filter(a => {
-          if (!modSearch.trim()) return true;
-          const q = modSearch.toLowerCase();
-          return (a.artistName || '').toLowerCase().includes(q) || 
-                 (a.username || '').toLowerCase().includes(q);
-      });
-
-      // Profile edits filtering & sorting
-      let displayProfiles = pendingProfileEdits.filter(r => {
-          if (!modSearch.trim()) return true;
-          const q = modSearch.toLowerCase();
-          return (r.artistName || '').toLowerCase().includes(q);
-      });
-      displayProfiles.sort((a, b) => {
-          const timeA = a.id.startsWith('pe_') ? parseInt(a.id.replace('pe_', '')) : 0;
-          const timeB = b.id.startsWith('pe_') ? parseInt(b.id.replace('pe_', '')) : 0;
-          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
-      });
-
-      // Verification requests filtering & sorting
-      let displayVerifications = verificationRequests.filter(r => {
-          if (!modSearch.trim()) return true;
-          const q = modSearch.toLowerCase();
-          return (r.artistName || '').toLowerCase().includes(q) ||
-                 (r.telegramUsername || '').toLowerCase().includes(q) ||
-                 (r.verificationCode || '').toLowerCase().includes(q) ||
-                 (r.status || '').toLowerCase().includes(q);
-      });
-      displayVerifications.sort((a, b) => {
-          const timeA = new Date(a.submittedAt || 0).getTime();
-          const timeB = new Date(b.submittedAt || 0).getTime();
-          return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
-      });
-
-      const totalModerationCount = pendingReleases.length + pendingArtists.length + pendingProfileEdits.length + pendingVerificationRequests.length;
+      const {
+          pendingReleases,
+          pendingArtists,
+          pendingProfileEdits,
+          pendingVerificationRequests,
+          displayReleases,
+          displayArtists,
+          displayProfiles,
+          displayVerifications,
+          totalModerationCount
+      } = modDashLists;
 
       return (
       <div className="w-full h-full flex flex-col p-3.5 sm:p-6 relative overflow-y-auto animate-fade-in pb-12">
           <div className="flex justify-between items-center mb-6 sm:mb-8 shrink-0">
               <h1 className="text-xl sm:text-2xl md:text-3xl font-bold flex items-center gap-2.5"><Shield className="text-primary"/> {t('modDash')}</h1>
-              <button 
-                onClick={() => setView('MOD_SETTINGS')} 
-                className={`text-secondary hover:text-white transition p-2 rounded-full hover:bg-surface-highlight ${
-                  isLiquidGlass ? 'max-md:bg-white/[0.12] max-md:backdrop-blur-xl max-md:border max-md:border-white/15' : ''
-                }`}
-              >
-                  <Settings size={22}/>
-              </button>
+              <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleManualHubRefresh}
+                    disabled={isRefreshingHub}
+                    className={`text-secondary hover:text-white transition p-2 rounded-full hover:bg-surface-highlight ${
+                      isLiquidGlass ? 'max-md:bg-white/[0.12] max-md:backdrop-blur-xl max-md:border max-md:border-white/15' : ''
+                    }`}
+                    title="Обновить каталог и заявки"
+                  >
+                      <RotateCcw size={20} className={isRefreshingHub ? 'animate-spin text-primary' : ''} />
+                  </button>
+                  <button 
+                    onClick={() => setView('MOD_SETTINGS')} 
+                    className={`text-secondary hover:text-white transition p-2 rounded-full hover:bg-surface-highlight ${
+                      isLiquidGlass ? 'max-md:bg-white/[0.12] max-md:backdrop-blur-xl max-md:border max-md:border-white/15' : ''
+                    }`}
+                  >
+                      <Settings size={22}/>
+                  </button>
+              </div>
           </div>
 
           {/* Quick Actions Grid for Mod */}
@@ -2906,7 +3080,7 @@ export const ArtistHub = () => {
                               <div className="flex items-start gap-3">
                                   <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-surface-highlight overflow-hidden flex-shrink-0 flex items-center justify-center border border-white/5 shadow-md">
                                       {d.covers && d.covers.length > 0 ? (
-                                          <img src={d.covers[0]} className="w-full h-full object-cover" alt="" />
+                                          <SmartImage src={d.covers[0]} useThumb={true} className="w-full h-full object-cover" alt="" />
                                       ) : (
                                           <FileAudio size={22} className="text-secondary opacity-60" />
                                       )}
@@ -3066,14 +3240,16 @@ export const ArtistHub = () => {
                                   {modSearch ? 'Ничего не найдено по вашему запросу' : 'Нет заявок на модерацию релизов'}
                               </div>
                           )}
-                          {displayReleases.map(r => (
+                          {paginatedModReleases.visibleItems.map(r => (
                               <div 
                                   key={r.id} 
                                   className="bg-[#101013] border border-white/5 hover:border-white/10 rounded-2xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3.5 transition group"
                               >
                                   <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
-                                      <img 
+                                      <SmartImage 
                                           src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} 
+                                          thumbSrc={r.coverThumbs?.[0]}
+                                          useThumb={true}
                                           className="w-14 h-14 rounded-xl object-cover shrink-0 bg-zinc-800 shadow-md" 
                                           alt={r.title}
                                       />
@@ -3156,6 +3332,9 @@ export const ArtistHub = () => {
                                   </div>
                               </div>
                           ))}
+                          <div ref={paginatedModReleases.sentinelRef} className="h-4 flex items-center justify-center">
+                              {paginatedModReleases.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
+                          </div>
                       </>
                   )}
 
@@ -3167,7 +3346,7 @@ export const ArtistHub = () => {
                                   {modSearch ? 'Ничего не найдено по вашему запросу' : 'Нет новых заявок на верификацию артистов'}
                               </div>
                           )}
-                          {displayArtists.map(a => (
+                          {paginatedModArtists.visibleItems.map(a => (
                               <div 
                                   key={a.id} 
                                   className="bg-[#101013] border border-white/5 hover:border-white/10 rounded-2xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3.5 transition group"
@@ -3175,7 +3354,7 @@ export const ArtistHub = () => {
                                   <div className="flex items-center gap-3.5 min-w-0 flex-1">
                                       <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden bg-zinc-800 shadow-md flex items-center justify-center shrink-0">
                                           {a.avatar ? (
-                                              <img src={a.avatar} className="w-full h-full object-cover" alt={a.artistName} />
+                                              <SmartImage src={a.avatar} thumbSrc={a.avatarThumb} useThumb={true} className="w-full h-full object-cover" alt={a.artistName} />
                                           ) : (
                                               <User size={24} className="text-zinc-500" />
                                           )}
@@ -3210,6 +3389,9 @@ export const ArtistHub = () => {
                                   </div>
                               </div>
                           ))}
+                          <div ref={paginatedModArtists.sentinelRef} className="h-4 flex items-center justify-center">
+                              {paginatedModArtists.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
+                          </div>
                       </>
                   )}
 
@@ -3221,9 +3403,10 @@ export const ArtistHub = () => {
                                   {modSearch ? 'Ничего не найдено по вашему запросу' : 'Нет заявок на изменение профиля'}
                               </div>
                           )}
-                          {displayProfiles.map(r => {
+                          {paginatedModProfiles.visibleItems.map(r => {
                               const existingArtist = artistAccounts.find(a => a.id === r.artistId);
                               const avatarImg = r.newAvatar || existingArtist?.avatar || "https://picsum.photos/300";
+                              const avatarThumb = !r.newAvatar ? existingArtist?.avatarThumb : undefined;
                               const requestDateStr = r.id.startsWith('pe_') ? new Date(parseInt(r.id.replace('pe_', ''))).toISOString() : new Date().toISOString();
 
                               return (
@@ -3232,8 +3415,10 @@ export const ArtistHub = () => {
                                       className="bg-[#101013] border border-white/5 hover:border-white/10 rounded-2xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3.5 transition group"
                                   >
                                       <div className="flex items-center gap-3.5 min-w-0 md:w-1/3">
-                                          <img 
+                                          <SmartImage 
                                               src={avatarImg} 
+                                              thumbSrc={avatarThumb}
+                                              useThumb={true}
                                               className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-cover shrink-0 bg-zinc-800 shadow-md" 
                                               alt={r.artistName}
                                           />
@@ -3314,7 +3499,7 @@ export const ArtistHub = () => {
                                   {modSearch ? 'Ничего не найдено по вашему запросу' : 'Нет заявок на верификацию'}
                               </div>
                           )}
-                          {displayVerifications.map(r => {
+                          {paginatedModVerifications.visibleItems.map(r => {
                               const existingArtist = artistAccounts.find(a => a.id === r.artistId || (a.artistName || '').toLowerCase() === (r.artistName || '').toLowerCase());
                               const avatarImg = existingArtist?.avatar || "https://picsum.photos/300";
 
@@ -3347,8 +3532,10 @@ export const ArtistHub = () => {
                                   >
                                       {/* Left: Avatar + Name + Submission date */}
                                       <div className="flex items-center gap-3.5 min-w-0 md:w-1/3">
-                                          <img 
+                                          <SmartImage 
                                               src={avatarImg} 
+                                              thumbSrc={existingArtist?.avatarThumb}
+                                              useThumb={true}
                                               className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl object-cover shrink-0 bg-zinc-800 shadow-md" 
                                               alt={r.artistName}
                                           />
@@ -3449,6 +3636,9 @@ export const ArtistHub = () => {
                                   </div>
                               );
                           })}
+                          <div ref={paginatedModVerifications.sentinelRef} className="h-4 flex items-center justify-center">
+                              {paginatedModVerifications.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
+                          </div>
                       </>
                   )}
               </div>
@@ -3711,8 +3901,8 @@ export const ArtistHub = () => {
                                   <div className="grid grid-cols-2 gap-2 w-full">
                                       {distCovers.map((c, i) => (
                                           <div key={i} className="relative group" onClick={(e) => e.stopPropagation()}>
-                                              <img src={c} className="w-full aspect-square object-cover rounded shadow"/>
-                                              <button onClick={() => setDistCovers(prev => prev.filter((_, idx) => idx !== i))} className="absolute top-1 right-1 bg-red-500 rounded-full p-1 opacity-0 group-hover:opacity-100 transition"><X size={12} fill="white"/></button>
+                                              <SmartImage src={c} useThumb={false} priority={true} alt={`Cover ${i + 1}`} className="w-full aspect-square object-cover rounded shadow"/>
+                                              <button onClick={() => { setDistCovers(prev => prev.filter((_, idx) => idx !== i)); setDistCoverThumbs(prev => prev.filter((_, idx) => idx !== i)); }} className="absolute top-1 right-1 bg-red-500 rounded-full p-1 opacity-0 group-hover:opacity-100 transition"><X size={12} fill="white"/></button>
                                           </div>
                                       ))}
                                   </div>
@@ -4321,7 +4511,7 @@ export const ArtistHub = () => {
                                                           {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-black" />}
                                                       </div>
                                                       {cover ? (
-                                                          <img src={cover} alt={ann.title} className="w-10 h-10 rounded-lg object-cover shrink-0 shadow-sm" />
+                                                          <SmartImage src={cover} thumbSrc={ann.coverThumbs?.[0]} useThumb={true} alt={ann.title} className="w-10 h-10 rounded-lg object-cover shrink-0 shadow-sm" />
                                                       ) : (
                                                           <div className="w-10 h-10 rounded-lg bg-surface-highlight flex items-center justify-center shrink-0">
                                                               <Megaphone size={16} className="text-secondary" />
@@ -4518,66 +4708,7 @@ export const ArtistHub = () => {
   const renderArtistDash = () => {
     if (!currentArtist) return null;
 
-    // Filter pending releases (exclude those that are LIVE to avoid duplication with liveAlbums)
-    const pendingReleases = releaseRequests.filter(r => r.artistId === currentArtist.id && r.status !== 'LIVE');
-
-    // Convert static albums to "Live" release format for display
-    const liveAlbums = albums
-        .filter(a => a.artist === currentArtist.artistName)
-        .map(a => ({
-            id: a.id,
-            artistId: currentArtist.id,
-            artistName: a.artist,
-            status: 'LIVE' as const,
-            title: a.title,
-            type: (a.type || 'Album') as ReleaseType,
-            genre: 'Pop', // Default for legacy
-            label: a.recordLabel || "",
-            covers: a.covers,
-            additionalMainArtists: a.mainArtists,
-            tracks: a.trackIds.map((tid, idx) => {
-                const t = tracks.find(tr => tr.id === tid) || 
-                          tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && (tr.artist?.toLowerCase() === a.artist?.toLowerCase() || tr.artist?.toLowerCase() === currentArtist.artistName?.toLowerCase()));
-                return {
-                    title: t?.title || `Трек ${idx + 1}`,
-                    explicit: t?.explicit || false,
-                    duration: t?.duration || 180,
-                    mainArtists: t?.mainArtists || [],
-                    feat: t?.feat,
-                    existingHueq: t?.hueq,
-                    fileUrl: t?.url || "",
-                    isEmpty: false,
-                    isUnreleased: false
-                };
-            }),
-            releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
-            submissionTime: new Date().toISOString(),
-            deletionRequested: false
-        }));
-
-    const getReleaseDateTime = (r: { releaseDate?: string; releaseTime?: string; submissionTime?: string }): number => {
-        if (r.releaseDate) {
-            let dateStr = r.releaseDate;
-            if (r.releaseTime && !dateStr.includes('T')) {
-                dateStr = `${dateStr}T${r.releaseTime}`;
-            }
-            const time = new Date(dateStr).getTime();
-            if (!isNaN(time)) return time;
-            const fallbackTime = new Date(r.releaseDate).getTime();
-            if (!isNaN(fallbackTime)) return fallbackTime;
-        }
-        if (r.submissionTime) {
-            const time = new Date(r.submissionTime).getTime();
-            if (!isNaN(time)) return time;
-        }
-        return 0;
-    };
-
-    const myReleases = [...pendingReleases, ...liveAlbums].sort((a, b) => {
-        const diff = getReleaseDateTime(b) - getReleaseDateTime(a);
-        if (diff !== 0) return diff;
-        return (new Date(b.submissionTime || 0).getTime()) - (new Date(a.submissionTime || 0).getTime());
-    });
+    const myReleases = myReleasesMemo;
     const stats = getArtistStats(currentArtist.artistName);
 
     return (
@@ -4585,13 +4716,24 @@ export const ArtistHub = () => {
             <div className="flex justify-between items-center mb-8 shrink-0">
                 <div className="flex items-center gap-4">
                     <div className="w-16 h-16 rounded-full overflow-hidden bg-zinc-800 shadow-lg">
-                        {currentArtist.avatar ? <img src={currentArtist.avatar} className="w-full h-full object-cover" /> : <User size={32} className="text-secondary m-auto h-full" />}
+                        {currentArtist.avatar ? <SmartImage src={currentArtist.avatar} thumbSrc={currentArtist.avatarThumb} useThumb={true} alt={currentArtist.artistName} className="w-full h-full object-cover" /> : <User size={32} className="text-secondary m-auto h-full" />}
                     </div>
                     <div>
                         <h1 className="text-3xl font-bold flex items-center gap-2">{currentArtist.artistName} <CheckCircle size={20} className="text-blue-500" fill="white" /></h1>
                         <p className="text-secondary text-sm">{t('artistDash')}</p>
                     </div>
                 </div>
+                <button
+                    type="button"
+                    onClick={handleManualHubRefresh}
+                    disabled={isRefreshingHub}
+                    className={`text-secondary hover:text-white transition p-2.5 rounded-full hover:bg-surface-highlight shrink-0 ${
+                      isLiquidGlass ? 'max-md:bg-white/[0.12] max-md:backdrop-blur-xl max-md:border max-md:border-white/15' : ''
+                    }`}
+                    title="Обновить данные и каталог"
+                >
+                    <RotateCcw size={20} className={isRefreshingHub ? 'animate-spin text-primary' : ''} />
+                </button>
             </div>
 
             {/* Stats */}
@@ -4695,7 +4837,7 @@ export const ArtistHub = () => {
                                 <div className="flex items-start gap-3">
                                     <div className="w-14 h-14 rounded-lg bg-surface-highlight overflow-hidden flex-shrink-0 flex items-center justify-center border border-white/5">
                                         {d.covers && d.covers.length > 0 ? (
-                                            <img src={d.covers[0]} className="w-full h-full object-cover" alt="" />
+                                            <SmartImage src={d.covers[0]} useThumb={true} className="w-full h-full object-cover" alt="" />
                                         ) : (
                                             <FileAudio size={24} className="text-secondary opacity-60" />
                                         )}
@@ -4899,10 +5041,10 @@ export const ArtistHub = () => {
                                 <td colSpan={5} className="p-8 text-center text-secondary">{t('noReleases')}</td>
                             </tr>
                         )}
-                        {myReleases.map((r, idx) => (
-                            <tr key={idx} className="border-b border-surface-highlight hover:bg-white/5 transition cursor-pointer" onClick={() => setSelectedRelease(r)}>
+                        {paginatedMyReleases.visibleItems.map((r, idx) => (
+                            <tr key={r.id || idx} className="border-b border-surface-highlight hover:bg-white/5 transition cursor-pointer" onClick={() => setSelectedRelease(r)}>
                                 <td className="p-4 flex items-center gap-3">
-                                    <img src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} className="w-10 h-10 rounded object-cover shadow-sm flex-shrink-0" />
+                                    <SmartImage src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} thumbSrc={r.coverThumbs?.[0]} useThumb={true} alt={r.title} className="w-10 h-10 rounded object-cover shadow-sm flex-shrink-0" />
                                     <span className="font-bold">{r.title}</span>
                                 </td>
                                 <td className="p-4 text-sm text-secondary">{r.type}</td>
@@ -4940,9 +5082,9 @@ export const ArtistHub = () => {
             {/* Mobile List */}
             <div className="md:hidden flex flex-col gap-3 pb-20">
                 {myReleases.length === 0 && <div className="text-center text-secondary">{t('noReleases')}</div>}
-                {myReleases.map((r, idx) => (
+                {paginatedMyReleases.visibleItems.map((r, idx) => (
                     <div 
-                      key={idx} 
+                      key={r.id || idx} 
                       className={`p-4 rounded-lg flex items-center gap-4 cursor-pointer active:scale-95 transition items-start ${
                         isLiquidGlass
                           ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:shadow-[0_6px_24px_-4px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)] max-md:rounded-2xl md:bg-surface'
@@ -4951,7 +5093,7 @@ export const ArtistHub = () => {
                       onClick={() => setSelectedRelease(r)}
                     >
                         <div className="w-16 h-16 shrink-0">
-                            <img src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} className="w-full h-full rounded object-cover shadow-sm" />
+                            <SmartImage src={r.covers && r.covers.length > 0 ? r.covers[0] : "https://picsum.photos/300"} thumbSrc={r.coverThumbs?.[0]} useThumb={true} alt={r.title} className="w-full h-full rounded object-cover shadow-sm" />
                         </div>
                         <div className="flex-1 min-w-0">
                             <div className="font-bold text-lg truncate">{r.title}</div>
@@ -4975,6 +5117,9 @@ export const ArtistHub = () => {
                         </div>
                     </div>
                 ))}
+            </div>
+            <div ref={paginatedMyReleases.sentinelRef} className="h-4 shrink-0 flex items-center justify-center">
+                {paginatedMyReleases.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
             </div>
 
 
@@ -5022,7 +5167,7 @@ export const ArtistHub = () => {
                       }`}
                   >
                       {editAvatar ? (
-                          <img src={editAvatar} alt="Avatar" className="w-full h-full object-cover" />
+                          <SmartImage src={editAvatar} thumbSrc={currentArtist?.avatarThumb} useThumb={false} priority={true} alt="Avatar" className="w-full h-full object-cover" />
                       ) : (
                           <Camera size={40} className="text-secondary" />
                       )}
@@ -5130,8 +5275,10 @@ export const ArtistHub = () => {
 
                   {/* Selected Item Preview Card */}
                   <div className="flex items-center gap-4 p-4 rounded-2xl bg-surface-highlight/70 border border-white/10">
-                    <img 
+                    <SmartImage 
                       src={selectedPickItem.image} 
+                      useThumb={false}
+                      priority={true}
                       alt={selectedPickItem.title} 
                       className="w-16 h-16 rounded-xl object-cover shadow-md shrink-0 bg-zinc-800" 
                     />
@@ -5179,7 +5326,7 @@ export const ArtistHub = () => {
                         <div className="relative self-start">
                           <div className="bg-white text-black px-3.5 py-2.5 rounded-2xl shadow-xl flex items-center gap-2.5 max-w-md">
                             {artistAvatar ? (
-                              <img src={artistAvatar} alt="" className="w-6 h-6 rounded-full object-cover shrink-0 border border-black/10 shadow-sm" />
+                              <SmartImage src={artistAvatar} thumbSrc={currentArtist?.avatarThumb} useThumb={true} alt="" className="w-6 h-6 rounded-full object-cover shrink-0 border border-black/10 shadow-sm" />
                             ) : (
                               <div className="w-6 h-6 rounded-full bg-zinc-800 shrink-0" />
                             )}
@@ -5278,7 +5425,7 @@ export const ArtistHub = () => {
                                    : 'hover:bg-surface-highlight'
                                }`}
                            >
-                               <img src={image} className="w-12 h-12 rounded object-cover shrink-0" />
+                               <SmartImage src={image} thumbSrc={item.type === 'TRACK' ? item.coverThumb : item.coverThumbs?.[0]} useThumb={true} alt={item.title} className="w-12 h-12 rounded object-cover shrink-0" />
                                <div className="flex flex-col min-w-0">
                                    <span className="font-bold truncate">{item.title}</span>
                                    <span className="text-xs text-secondary truncate">{subtitle}</span>
@@ -5387,8 +5534,11 @@ export const ArtistHub = () => {
                   {/* Album Header & Cover Hero */}
                   <div className="flex flex-col items-center text-center mt-1">
                       <div className="relative group">
-                          <img 
+                          <SmartImage 
                               src={selectedRelease.covers[0]} 
+                              thumbSrc={selectedRelease.coverThumbs?.[0]}
+                              useThumb={false}
+                              priority={true}
                               alt={selectedRelease.title} 
                               className="w-36 h-36 sm:w-48 sm:h-48 md:w-56 md:h-56 rounded-2xl shadow-[0_16px_40px_rgba(0,0,0,0.7)] object-cover bg-zinc-900 border border-white/10 transition-transform duration-300" 
                           />
@@ -5413,8 +5563,10 @@ export const ArtistHub = () => {
                       <div className="flex items-center justify-center flex-wrap gap-x-2 gap-y-1 text-xs sm:text-sm text-zinc-300 mt-2 text-center">
                           <div className="flex items-center gap-1.5 font-bold text-white">
                               {artistAvatar ? (
-                                  <img 
+                                  <SmartImage 
                                       src={artistAvatar} 
+                                      thumbSrc={artistAccount?.avatarThumb || selectedRelease.coverThumbs?.[0]}
+                                      useThumb={true}
                                       alt={selectedRelease.artistName} 
                                       className="w-5 h-5 rounded-full object-cover shrink-0 border border-white/10" 
                                   />
@@ -5617,8 +5769,10 @@ export const ArtistHub = () => {
                                           </div>
 
                                           {/* Small Thumbnail */}
-                                          <img 
+                                          <SmartImage 
                                               src={selectedRelease.covers[0]} 
+                                              thumbSrc={selectedRelease.coverThumbs?.[0]}
+                                              useThumb={true}
                                               alt={displayTitle} 
                                               className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg object-cover bg-zinc-800 shrink-0 border border-white/5 shadow-sm" 
                                           />
@@ -6119,8 +6273,10 @@ export const ArtistHub = () => {
             {/* Release Left Details */}
             <div className="flex items-center gap-4 min-w-0">
               <div className="relative shrink-0">
-                <img 
+                <SmartImage 
                   src={coverUrl} 
+                  thumbSrc={release.coverThumbs?.[0]}
+                  useThumb={true}
                   alt={release.title} 
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover bg-surface-highlight border border-white/10 shadow-md"
                 />
@@ -6488,8 +6644,10 @@ export const ArtistHub = () => {
                     </div>
 
                     <div className="col-span-5 flex items-center gap-3 min-w-0">
-                      <img 
+                      <SmartImage 
                         src={trk.cover} 
+                        thumbSrc={release.coverThumbs?.[0]}
+                        useThumb={true}
                         alt={trk.title} 
                         className="w-11 h-11 rounded-lg object-cover bg-surface-highlight border border-white/5 shrink-0 shadow-sm"
                       />
@@ -6543,8 +6701,10 @@ export const ArtistHub = () => {
                     <span className="text-xs font-mono text-secondary/60 w-4 text-center shrink-0">
                       {trk.index}
                     </span>
-                    <img 
+                    <SmartImage 
                       src={trk.cover} 
+                      thumbSrc={release.coverThumbs?.[0]}
+                      useThumb={true}
                       alt={trk.title} 
                       className="w-10 h-10 rounded-lg object-cover bg-surface-highlight border border-white/5 shrink-0 shadow-sm"
                     />
@@ -6727,8 +6887,10 @@ export const ArtistHub = () => {
                               </div>
                               <div className="flex items-center gap-3">
                                   {previewTrackFromHueq.cover ? (
-                                      <img
+                                      <SmartImage
                                           src={previewTrackFromHueq.cover}
+                                          thumbSrc={previewTrackFromHueq.coverThumb}
+                                          useThumb={true}
                                           alt={previewTrackFromHueq.title}
                                           className="w-14 h-14 rounded-lg object-cover bg-surface-highlight shrink-0 shadow"
                                       />
@@ -6789,7 +6951,7 @@ export const ArtistHub = () => {
                                           >
                                               <div className="flex items-center gap-2.5 min-w-0 flex-1 mr-2">
                                                   {trk.cover ? (
-                                                      <img src={trk.cover} alt={trk.title} className="w-9 h-9 rounded object-cover shrink-0" />
+                                                      <SmartImage src={trk.cover} thumbSrc={trk.coverThumb} useThumb={true} alt={trk.title} className="w-9 h-9 rounded object-cover shrink-0" />
                                                   ) : (
                                                       <div className="w-9 h-9 rounded bg-surface-highlight flex items-center justify-center text-secondary shrink-0">
                                                           <FileAudio size={16} />
@@ -6969,8 +7131,10 @@ export const ArtistHub = () => {
           {/* Header */}
           <div className="sticky top-0 z-10 bg-[#121215]/95 backdrop-blur-md border-b border-white/10 p-4 sm:p-5 flex items-center justify-between">
             <div className="flex items-center gap-3 min-w-0">
-              <img 
+              <SmartImage 
                 src={avatarImg} 
+                thumbSrc={existingArtist?.avatarThumb}
+                useThumb={true}
                 className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl object-cover shrink-0 bg-zinc-800 border border-white/10 shadow-sm"
                 alt=""
               />

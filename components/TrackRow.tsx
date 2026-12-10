@@ -5,6 +5,7 @@ import { Play, Pause, Heart, MoreHorizontal } from './Icons.tsx';
 import { PlayingVisualizer } from './PlayingVisualizer.tsx';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { TrackMenuModal } from './TrackMenuModal.tsx';
+import { SmartImage } from './SmartImage.tsx';
 
 const formatDuration = (seconds: number) => {
   const totalSeconds = Math.floor(seconds);
@@ -47,6 +48,7 @@ interface TrackRowProps {
   index?: number;
   queue?: Track[];
   contextAlbumId?: string;
+  contextPlaylistId?: string;
   customCover?: string;
   showDailyPlays?: boolean;
   disabled?: boolean;
@@ -60,6 +62,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   index,
   queue,
   contextAlbumId,
+  contextPlaylistId,
   customCover,
   showDailyPlays = false,
   disabled = false,
@@ -95,8 +98,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const isTrackUnreleased = Boolean(track.isUnreleased);
   const isRowDisabled = Boolean(disabled || (isTrackUnreleased && !track.url));
 
-  // Cover image
+  // Cover image (prefer lightweight thumbnail in rows, with automatic fallback)
   const coverUrl = customCover || getTrackCover(track, contextAlbumId);
+  const thumbUrl = customCover ? undefined : track.coverThumb;
 
   // All artists (main + track-level)
   const allArtists = Array.from(new Set([track.artist, ...(track.mainArtists || [])])).filter(Boolean);
@@ -121,7 +125,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     } else {
       const activeQueue = queue && queue.length > 0 ? queue : [track];
       const playableQueue = activeQueue.filter(t => !t.isUnreleased && Boolean(t.url));
-      playTrack(track, playableQueue, contextAlbumId);
+      playTrack(track, playableQueue, contextAlbumId, contextPlaylistId);
     }
   };
 
@@ -274,8 +278,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       {/* 2. Cover + Title & Artist (Underneath, Artist clickable) */}
       <div className="flex items-center gap-3 md:gap-3.5 overflow-hidden min-w-0 flex-1">
         <div className="w-10 h-10 md:w-10 md:h-10 rounded-md overflow-hidden bg-surface-highlight shrink-0 shadow-sm relative">
-          <img
+          <SmartImage
             src={coverUrl}
+            thumbSrc={thumbUrl}
+            useThumb={true}
             alt={track.title}
             loading="lazy"
             decoding="async"

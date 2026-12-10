@@ -598,23 +598,35 @@ AS $$
 $$;
 GRANT EXECUTE ON FUNCTION public.fetch_daily_plays_range(TIMESTAMPTZ, TIMESTAMPTZ) TO anon, authenticated, service_role;
 
--- Enable Realtime publication for tables idempotently
+-- Enable Realtime publication ONLY for ArtistHub / Moderation tables (avoid broadcasting global plays/playlists/logs to all clients)
 DO $$
 DECLARE
     tbl TEXT;
 BEGIN
     FOREACH tbl IN ARRAY ARRAY[
-        'releases',
         'playlists',
-        'artist_accounts',
         'moderator_accounts',
-        'release_drafts',
         'track_plays',
         'track_play_logs',
         'daily_chart',
-        'profile_edit_requests',
-        'artist_verification_requests',
         'catalog_change_log'
+    ]
+    LOOP
+        BEGIN
+            EXECUTE format('ALTER PUBLICATION supabase_realtime DROP TABLE public.%I', tbl);
+        EXCEPTION WHEN undefined_object OR undefined_table THEN
+            NULL;
+        WHEN others THEN
+            NULL;
+        END;
+    END LOOP;
+
+    FOREACH tbl IN ARRAY ARRAY[
+        'releases',
+        'artist_accounts',
+        'release_drafts',
+        'profile_edit_requests',
+        'artist_verification_requests'
     ]
     LOOP
         BEGIN

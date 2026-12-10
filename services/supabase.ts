@@ -109,6 +109,9 @@ const releaseRequestFromRow = (row: any): ReleaseRequest => ({
 });
 
 const inFlightRequests = new Map<string, Promise<unknown>>();
+const LYRICS_CACHE_HIT_TTL_MS = 6 * 60 * 60 * 1000;
+const LYRICS_CACHE_MISS_TTL_MS = 30 * 60 * 1000;
+const lyricsMemoryCache = new Map<string, { cachedAt: number; value: { lyrics?: string; syncedLyrics?: LyricsLine[] } | null }>();
 
 function dedupeRequest<T>(key: string, request: () => Promise<T>): Promise<T> {
   const pending = inFlightRequests.get(key) as Promise<T> | undefined;
@@ -120,6 +123,17 @@ function dedupeRequest<T>(key: string, request: () => Promise<T>): Promise<T> {
   inFlightRequests.set(key, promise);
   return promise;
 }
+
+const getLyricsCacheKeys = (query: { hueq?: string; trackId?: string }): string[] => {
+  const keys: string[] = [];
+  if (query.hueq && query.hueq.trim()) {
+    keys.push(`hueq:${query.hueq.trim().toUpperCase()}`);
+  }
+  if (query.trackId && query.trackId.trim()) {
+    keys.push(`track:${query.trackId.trim()}`);
+  }
+  return keys;
+};
 
 export const SupabaseService = {
   isConfigured: isSupabaseConfigured,
@@ -211,9 +225,19 @@ export const SupabaseService = {
         if (mustReconcile) {
           const releases = await this.fetchReleases();
           if (!releases) return null;
-          const cursor = changes.length > 0
+          let cursor = changes.length > 0
             ? Math.max(...changes.map((change: any) => Number(change.event_id) || 0))
             : cachedCursor;
+          if (changes.length > RELEASE_CHANGE_PAGE_SIZE) {
+            const { data: latestRow } = await supabase
+              .from('catalog_change_log')
+              .select('event_id')
+              .eq('entity_type', 'release')
+              .order('event_id', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (latestRow?.event_id) cursor = Number(latestRow.event_id) || cursor;
+          }
           StorageService.save('huevify_release_catalog_synced_at', Date.now());
           return { releases, cursor, changed: true };
         }
@@ -373,31 +397,158 @@ export const SupabaseService = {
   // --- ARTISTS ---
   async fetchArtistAccounts(): Promise<ArtistAccount[] | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('artist_accounts')
-        .select('id, artist_name, username, avatar, bio, status, artist_pick, is_verified, verified_at, verification_request_id');
-      if (error) {
-        console.warn('Supabase fetchArtistAccounts error:', error.message);
+    return dedupeRequest('artists:full', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('artist_accounts')
+          .select('id, artist_name, username, avatar, bio, status, artist_pick, is_verified, verified_at, verification_request_id');
+        if (error) {
+          console.warn('Supabase fetchArtistAccounts error:', error.message);
+          return null;
+        }
+        return (data || []).map((row: any) => ({
+          id: row.id,
+          artistName: row.artist_name,
+          username: row.username,
+          password: '',
+          avatar: row.avatar,
+          bio: row.bio,
+          status: row.status,
+          artistPick: row.artist_pick,
+          isVerified: row.is_verified ?? false,
+          verifiedAt: row.verified_at || undefined,
+          verificationRequestId: row.verification_request_id || undefined
+        }));
+      } catch (e) {
+        console.warn('Supabase fetchArtistAccounts failed:', e);
         return null;
       }
-      return (data || []).map((row: any) => ({
-        id: row.id,
-        artistName: row.artist_name,
-        username: row.username,
-        password: '',
-        avatar: row.avatar,
-        bio: row.bio,
-        status: row.status,
-        artistPick: row.artist_pick,
-        isVerified: row.is_verified ?? false,
-        verifiedAt: row.verified_at || undefined,
-        verificationRequestId: row.verification_request_id || undefined
-      }));
-    } catch (e) {
-      console.warn('Supabase fetchArtistAccounts failed:', e);
-      return null;
+    });
+  },
+
+  async syncArtistCatalog(
+    cachedArtists: ArtistAccount[],
+    cachedCursor: number,
+    force = false
+  ): Promise<{ artists: ArtistAccount[]; cursor: number; changed: boolean } | null> {
+    if (!supabase) return null;
+
+    const lastSync = StorageService.load<number>('huevify_sync_artists_at', 0);
+    const cacheTtl = cachedCursor > 0 ? 15 * 60 * 1000 : 60 * 60 * 1000;
+    if (!force && cachedArtists.length > 0 && Date.now() - lastSync < cacheTtl) {
+      return { artists: cachedArtists, cursor: cachedCursor, changed: false };
     }
+
+    return dedupeRequest(`artists:sync:${cachedCursor}`, async () => {
+      try {
+        const [oldestResult, changesResult] = await Promise.all([
+          supabase
+            .from('catalog_change_log')
+            .select('event_id')
+            .eq('entity_type', 'artist')
+            .order('event_id', { ascending: true })
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('catalog_change_log')
+            .select('event_id, entity_id, op')
+            .eq('entity_type', 'artist')
+            .gt('event_id', cachedCursor)
+            .order('event_id', { ascending: true })
+            .range(0, RELEASE_CHANGE_PAGE_SIZE)
+        ]);
+
+        if (oldestResult.error || changesResult.error) {
+          const full = await this.fetchArtistAccounts();
+          if (!full) return null;
+          StorageService.save('huevify_sync_artists_at', Date.now());
+          return { artists: full, cursor: cachedCursor, changed: true };
+        }
+
+        const oldestId = Number(oldestResult.data?.event_id || 0);
+        const changes = changesResult.data || [];
+        const mustReconcile = cachedCursor <= 0 ||
+          !cachedArtists.length ||
+          !oldestId ||
+          cachedCursor < oldestId - 1 ||
+          changes.length > RELEASE_CHANGE_PAGE_SIZE;
+
+        if (mustReconcile) {
+          const artists = await this.fetchArtistAccounts();
+          if (!artists) return null;
+          let cursor = changes.length > 0
+            ? Math.max(...changes.map((c: any) => Number(c.event_id) || 0))
+            : cachedCursor;
+          if (changes.length > RELEASE_CHANGE_PAGE_SIZE) {
+            const { data: latestRow } = await supabase
+              .from('catalog_change_log')
+              .select('event_id')
+              .eq('entity_type', 'artist')
+              .order('event_id', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (latestRow?.event_id) cursor = Number(latestRow.event_id) || cursor;
+          }
+          StorageService.save('huevify_sync_artists_at', Date.now());
+          return { artists, cursor, changed: true };
+        }
+
+        if (changes.length === 0) {
+          StorageService.save('huevify_sync_artists_at', Date.now());
+          return { artists: cachedArtists, cursor: cachedCursor, changed: false };
+        }
+
+        const lastOpById = new Map<string, string>();
+        changes.forEach((c: any) => {
+          const id = String(c.entity_id || '');
+          if (id) lastOpById.set(id, String(c.op || '').toUpperCase());
+        });
+
+        const changedIds = Array.from(lastOpById.keys());
+        const { data, error } = await supabase
+          .from('artist_accounts')
+          .select('id, artist_name, username, avatar, bio, status, artist_pick, is_verified, verified_at, verification_request_id')
+          .in('id', changedIds);
+
+        if (error) {
+          console.warn('Supabase changed artists fetch failed:', error.message);
+          return null;
+        }
+
+        const updatedById = new Map<string, ArtistAccount>();
+        (data || []).forEach((row: any) => {
+          updatedById.set(row.id, {
+            id: row.id,
+            artistName: row.artist_name,
+            username: row.username,
+            password: '',
+            avatar: row.avatar,
+            bio: row.bio,
+            status: row.status,
+            artistPick: row.artist_pick,
+            isVerified: row.is_verified ?? false,
+            verifiedAt: row.verified_at || undefined,
+            verificationRequestId: row.verification_request_id || undefined
+          });
+        });
+
+        const resultById = new Map(cachedArtists.map(a => [a.id, a]));
+        lastOpById.forEach((op, id) => {
+          if (op === 'DELETE') resultById.delete(id);
+          else if (updatedById.has(id)) resultById.set(id, updatedById.get(id)!);
+        });
+
+        StorageService.save('huevify_sync_artists_at', Date.now());
+        return {
+          artists: Array.from(resultById.values()),
+          cursor: Math.max(...changes.map((c: any) => Number(c.event_id) || 0)),
+          changed: true
+        };
+      } catch (e) {
+        console.warn('Supabase artist catalog sync failed:', e);
+        return null;
+      }
+    });
   },
 
   async fetchArtistByUsername(username: string): Promise<ArtistAccount | null> {
@@ -621,28 +772,47 @@ return Boolean(data);
   },
 
   // --- MODERATOR ACCOUNTS ---
-  async fetchModeratorAccount(): Promise<ModeratorAccount | null> {
+  async checkModeratorExists(): Promise<boolean | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('moderator_accounts')
-        .select('username')
-        .limit(1);
-      if (error) {
-        console.warn('Supabase fetchModeratorAccount error:', error.message);
+    return dedupeRequest('moderator:exists', async () => {
+      try {
+        const { data, error } = await supabase.rpc('check_moderator_exists');
+        if (!error && data !== null && data !== undefined) {
+          return Boolean(data);
+        }
+        const mod = await this.fetchModeratorAccount();
+        return Boolean(mod);
+      } catch (e) {
+        console.warn('Supabase checkModeratorExists failed:', e);
         return null;
       }
-      if (data && data.length > 0) {
-        return {
-          username: data[0].username,
-          password: ''
-        };
+    });
+  },
+
+  async fetchModeratorAccount(): Promise<ModeratorAccount | null> {
+    if (!supabase) return null;
+    return dedupeRequest('moderator:account', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('moderator_accounts')
+          .select('username')
+          .limit(1);
+        if (error) {
+          console.warn('Supabase fetchModeratorAccount error:', error.message);
+          return null;
+        }
+        if (data && data.length > 0) {
+          return {
+            username: data[0].username,
+            password: ''
+          };
+        }
+        return null;
+      } catch (e) {
+        console.warn('Supabase fetchModeratorAccount failed:', e);
+        return null;
       }
-      return null;
-    } catch (e) {
-      console.warn('Supabase fetchModeratorAccount failed:', e);
-      return null;
-    }
+    });
   },
 
   async verifyModeratorLogin(username: string, password: string): Promise<boolean> {
@@ -694,34 +864,188 @@ return Boolean(data);
   },
 
   // --- PLAYLISTS ---
-  async fetchPlaylists(): Promise<Playlist[] | null> {
+  async fetchPlaylists(userId?: string): Promise<Playlist[] | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('playlists')
-.select('id, name, description, custom_cover, tracks, is_system, owner_id, is_public, creator_name, creator_avatar, saved_by')
-.order('id', { ascending: true });
-      if (error) {
-        console.warn('Supabase fetchPlaylists error:', error.message);
+    const key = `playlists:full:${userId || 'anon'}`;
+    return dedupeRequest(key, async () => {
+      try {
+        const filter = userId
+          ? `owner_id.eq.${userId},is_public.eq.true,id.eq.liked_${userId}`
+          : `is_public.eq.true`;
+        const { data, error } = await supabase
+          .from('playlists')
+          .select('id, name, description, custom_cover, tracks, is_system, owner_id, is_public, creator_name, creator_avatar, saved_by')
+          .or(filter)
+          .order('id', { ascending: true });
+        if (error) {
+          console.warn('Supabase fetchPlaylists error:', error.message);
+          return null;
+        }
+        return (data || []).map((row: any) => ({
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          customCover: row.custom_cover || row.customCover || row.cover || undefined,
+          tracks: row.tracks || [],
+          isSystem: row.is_system ?? row.isSystem ?? false,
+          ownerId: row.owner_id || row.ownerId || undefined,
+          isPublic: row.is_public ?? row.isPublic ?? false,
+          creatorName: row.creator_name || row.creatorName || undefined,
+          creatorAvatar: row.creator_avatar || row.creatorAvatar || undefined,
+          savedBy: row.saved_by || row.savedBy || []
+        }));
+      } catch (e) {
+        console.warn('Supabase fetchPlaylists failed:', e);
         return null;
       }
-      return (data || []).map((row: any) => ({
-        id: row.id,
-        name: row.name,
-        description: row.description,
-        customCover: row.custom_cover || row.customCover || row.cover || undefined,
-        tracks: row.tracks || [],
-        isSystem: row.is_system ?? row.isSystem ?? false,
-        ownerId: row.owner_id || row.ownerId || undefined,
-        isPublic: row.is_public ?? row.isPublic ?? false,
-        creatorName: row.creator_name || row.creatorName || undefined,
-        creatorAvatar: row.creator_avatar || row.creatorAvatar || undefined,
-        savedBy: row.saved_by || row.savedBy || []
-      }));
-    } catch (e) {
-      console.warn('Supabase fetchPlaylists failed:', e);
-      return null;
+    });
+  },
+
+  async syncPlaylistCatalog(
+    cachedPlaylists: Playlist[],
+    cachedCursor: number,
+    userId?: string,
+    force = false
+  ): Promise<{ playlists: Playlist[]; cursor: number; changed: boolean } | null> {
+    if (!supabase) return null;
+
+    const syncTimestampKey = `huevify_sync_playlists_at_${userId || 'anon'}`;
+    const lastSync = StorageService.load<number>(syncTimestampKey, 0);
+    const cacheTtl = cachedCursor > 0 ? 15 * 60 * 1000 : 60 * 60 * 1000;
+    if (!force && cachedPlaylists.length > 0 && Date.now() - lastSync < cacheTtl) {
+      return { playlists: cachedPlaylists, cursor: cachedCursor, changed: false };
     }
+
+    return dedupeRequest(`playlists:sync:${cachedCursor}:${userId || 'anon'}`, async () => {
+      try {
+        const [oldestResult, changesResult] = await Promise.all([
+          supabase
+            .from('catalog_change_log')
+            .select('event_id')
+            .eq('entity_type', 'playlist')
+            .order('event_id', { ascending: true })
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('catalog_change_log')
+            .select('event_id, entity_id, op')
+            .eq('entity_type', 'playlist')
+            .gt('event_id', cachedCursor)
+            .order('event_id', { ascending: true })
+            .range(0, RELEASE_CHANGE_PAGE_SIZE)
+        ]);
+
+        if (oldestResult.error || changesResult.error) {
+          const full = await this.fetchPlaylists(userId);
+          if (!full) return null;
+          StorageService.save(syncTimestampKey, Date.now());
+          return { playlists: full, cursor: cachedCursor, changed: true };
+        }
+
+        const oldestId = Number(oldestResult.data?.event_id || 0);
+        const changes = changesResult.data || [];
+        const mustReconcile = cachedCursor <= 0 ||
+          !cachedPlaylists.length ||
+          !oldestId ||
+          cachedCursor < oldestId - 1 ||
+          changes.length > RELEASE_CHANGE_PAGE_SIZE;
+
+        if (mustReconcile) {
+          const playlists = await this.fetchPlaylists(userId);
+          if (!playlists) return null;
+          let cursor = changes.length > 0
+            ? Math.max(...changes.map((c: any) => Number(c.event_id) || 0))
+            : cachedCursor;
+          if (changes.length > RELEASE_CHANGE_PAGE_SIZE) {
+            const { data: latestRow } = await supabase
+              .from('catalog_change_log')
+              .select('event_id')
+              .eq('entity_type', 'playlist')
+              .order('event_id', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (latestRow?.event_id) cursor = Number(latestRow.event_id) || cursor;
+          }
+          StorageService.save(syncTimestampKey, Date.now());
+          return { playlists, cursor, changed: true };
+        }
+
+        if (changes.length === 0) {
+          StorageService.save(syncTimestampKey, Date.now());
+          return { playlists: cachedPlaylists, cursor: cachedCursor, changed: false };
+        }
+
+        const lastOpById = new Map<string, string>();
+        changes.forEach((c: any) => {
+          const id = String(c.entity_id || '');
+          if (id) lastOpById.set(id, String(c.op || '').toUpperCase());
+        });
+
+        // Filter changed IDs locally against obviously foreign private liked_ playlists to skip useless fetches
+        const relevantChangedIds = Array.from(lastOpById.keys()).filter(id => {
+          if (!id.startsWith('liked_')) return true;
+          return Boolean(userId && id === `liked_${userId}`);
+        });
+
+        const resultById = new Map(cachedPlaylists.map(p => [p.id, p]));
+        lastOpById.forEach((op, id) => {
+          if (op === 'DELETE') resultById.delete(id);
+        });
+
+        if (relevantChangedIds.length > 0) {
+          const filter = userId
+            ? `owner_id.eq.${userId},is_public.eq.true,id.eq.liked_${userId}`
+            : `is_public.eq.true`;
+          const { data, error } = await supabase
+            .from('playlists')
+            .select('id, name, description, custom_cover, tracks, is_system, owner_id, is_public, creator_name, creator_avatar, saved_by')
+            .in('id', relevantChangedIds)
+            .or(filter);
+
+          if (error) {
+            console.warn('Supabase changed playlists fetch failed:', error.message);
+            return null;
+          }
+
+          const fetchedIds = new Set<string>();
+          (data || []).forEach((row: any) => {
+            fetchedIds.add(row.id);
+            resultById.set(row.id, {
+              id: row.id,
+              name: row.name,
+              description: row.description,
+              customCover: row.custom_cover || row.customCover || row.cover || undefined,
+              tracks: row.tracks || [],
+              isSystem: row.is_system ?? row.isSystem ?? false,
+              ownerId: row.owner_id || row.ownerId || undefined,
+              isPublic: row.is_public ?? row.isPublic ?? false,
+              creatorName: row.creator_name || row.creatorName || undefined,
+              creatorAvatar: row.creator_avatar || row.creatorAvatar || undefined,
+              savedBy: row.saved_by || row.savedBy || []
+            });
+          });
+          // If a previously public playlist became private for another user, remove it
+          relevantChangedIds.forEach(id => {
+            if (!fetchedIds.has(id) && lastOpById.get(id) === 'UPDATE') {
+              const existing = resultById.get(id);
+              if (existing && existing.ownerId !== userId) {
+                resultById.delete(id);
+              }
+            }
+          });
+        }
+
+        StorageService.save(syncTimestampKey, Date.now());
+        return {
+          playlists: Array.from(resultById.values()),
+          cursor: Math.max(...changes.map((c: any) => Number(c.event_id) || 0)),
+          changed: true
+        };
+      } catch (e) {
+        console.warn('Supabase playlist catalog sync failed:', e);
+        return null;
+      }
+    });
   },
 
   async savePlaylist(playlist: Playlist): Promise<boolean> {
@@ -776,25 +1100,27 @@ return Boolean(data);
 
   // --- USER PREFERENCES ---
   async fetchUserPreferences(userId: string): Promise<any | null> {
-    if (!supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('user_preferences')
-        .select('user_id, liked_tracks, liked_album_ids, followed_artists, recently_played, settings')
-        .eq('user_id', userId)
-        .single();
-      if (error || !data) return null;
-      return {
-        likedAlbumIds: data.liked_album_ids || [],
-        followedArtists: data.followed_artists || [],
-        recentlyPlayed: data.recently_played || [],
-        settings: data.settings || null,
-        likedTracks: data.liked_tracks || data.settings?.liked_tracks || []
-      };
-    } catch (e) {
-      console.warn('Supabase fetchUserPreferences failed:', e);
-      return null;
-    }
+    if (!supabase || !userId) return null;
+    return dedupeRequest(`user_prefs:${userId}`, async () => {
+      try {
+        const { data, error } = await supabase
+          .from('user_preferences')
+          .select('user_id, liked_tracks, liked_album_ids, followed_artists, recently_played, settings')
+          .eq('user_id', userId)
+          .single();
+        if (error || !data) return null;
+        return {
+          likedAlbumIds: data.liked_album_ids || [],
+          followedArtists: data.followed_artists || [],
+          recentlyPlayed: data.recently_played || [],
+          settings: data.settings || null,
+          likedTracks: data.liked_tracks || data.settings?.liked_tracks || []
+        };
+      } catch (e) {
+        console.warn('Supabase fetchUserPreferences failed:', e);
+        return null;
+      }
+    });
   },
 
   async saveUserPreferences(userId: string, prefs: {
@@ -954,23 +1280,81 @@ return Boolean(data);
   // --- TRACK PLAYS & ANALYTICS ---
   async fetchTrackPlays(): Promise<Record<string, number> | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase.from('track_plays').select('track_id, plays');
-      if (error) {
-        console.warn('Supabase fetchTrackPlays error:', error.message);
+    return dedupeRequest('track_plays:full', async () => {
+      try {
+        const { data, error } = await supabase.from('track_plays').select('track_id, plays, updated_at');
+        if (error) {
+          console.warn('Supabase fetchTrackPlays error:', error.message);
+          return null;
+        }
+        const map: Record<string, number> = {};
+        let maxUpdatedAt = '';
+        (data || []).forEach((row: any) => {
+          if (row.track_id) {
+            map[row.track_id] = Number(row.plays) || 0;
+          }
+          if (row.updated_at && (!maxUpdatedAt || row.updated_at > maxUpdatedAt)) {
+            maxUpdatedAt = row.updated_at;
+          }
+        });
+        if (maxUpdatedAt) {
+          StorageService.save('huevify_track_plays_cursor', maxUpdatedAt);
+        }
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchTrackPlays failed:', e);
         return null;
       }
-      const map: Record<string, number> = {};
-      (data || []).forEach((row: any) => {
-        if (row.track_id) {
-          map[row.track_id] = Number(row.plays) || 0;
-        }
+    });
+  },
+
+  async syncTrackPlaysIncremental(
+    cachedPlays: Record<string, number>
+  ): Promise<{ plays: Record<string, number>; changed: boolean } | null> {
+    if (!supabase) return null;
+    const cursor = StorageService.load<string>('huevify_track_plays_cursor', '');
+    const hasCache = Object.keys(cachedPlays).length > 0;
+    if (!cursor || !hasCache) {
+      const full = await this.fetchTrackPlays();
+      if (!full) return null;
+      const merged: Record<string, number> = { ...cachedPlays };
+      Object.entries(full).forEach(([tid, count]) => {
+        merged[tid] = Math.max(merged[tid] || 0, count);
       });
-      return map;
-    } catch (e) {
-      console.warn('Supabase fetchTrackPlays failed:', e);
-      return null;
+      return { plays: merged, changed: true };
     }
+
+    return dedupeRequest(`track_plays:delta:${cursor}`, async () => {
+      try {
+        const { data, error } = await supabase
+          .from('track_plays')
+          .select('track_id, plays, updated_at')
+          .gt('updated_at', cursor);
+        if (error) {
+          console.warn('Supabase syncTrackPlaysIncremental error:', error.message);
+          return null;
+        }
+        const rows = data || [];
+        if (rows.length === 0) {
+          return { plays: cachedPlays, changed: false };
+        }
+        const merged: Record<string, number> = { ...cachedPlays };
+        let maxUpdatedAt = cursor;
+        rows.forEach((row: any) => {
+          if (row.track_id) {
+            merged[row.track_id] = Math.max(merged[row.track_id] || 0, Number(row.plays) || 0);
+          }
+          if (row.updated_at && row.updated_at > maxUpdatedAt) {
+            maxUpdatedAt = row.updated_at;
+          }
+        });
+        StorageService.save('huevify_track_plays_cursor', maxUpdatedAt);
+        return { plays: merged, changed: true };
+      } catch (e) {
+        console.warn('Supabase syncTrackPlaysIncremental failed:', e);
+        return null;
+      }
+    });
   },
 
 async fetchUserListeningHistory(
@@ -979,6 +1363,7 @@ sinceISO: string,
 limit: number = 500
 ): Promise<Array<{ trackId: string; timestamp: number }> | null> {
 if (!supabase || !userId) return null;
+return dedupeRequest(`user_history:${userId}:${limit}`, async () => {
 try {
 const { data, error } = await supabase
   .from('track_play_logs')
@@ -1004,6 +1389,7 @@ return (data || [])
 console.warn('Supabase fetchUserListeningHistory failed:', e);
 return null;
 }
+});
 },
 
   async saveTrackPlays(playsMap: Record<string, number>): Promise<boolean> {
@@ -1168,49 +1554,53 @@ return null;
 
   async fetchDailyPlaysRange(fromISO: string, toISO: string): Promise<Record<string, number> | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase.rpc('fetch_daily_plays_range', {
-        p_from: fromISO,
-        p_to: toISO
-      });
+    return dedupeRequest(`daily_plays_range:${fromISO}:${toISO}`, async () => {
+      try {
+        const { data, error } = await supabase.rpc('fetch_daily_plays_range', {
+          p_from: fromISO,
+          p_to: toISO
+        });
 
-      if (error) {
-        console.warn('Supabase fetchDailyPlaysRange error:', error.message);
+        if (error) {
+          console.warn('Supabase fetchDailyPlaysRange error:', error.message);
+          return null;
+        }
+
+        const map: Record<string, number> = {};
+        (data || []).forEach((row: any) => {
+          if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
+        });
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchDailyPlaysRange failed:', e);
         return null;
       }
-
-      const map: Record<string, number> = {};
-      (data || []).forEach((row: any) => {
-        if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
-      });
-      return map;
-    } catch (e) {
-      console.warn('Supabase fetchDailyPlaysRange failed:', e);
-      return null;
-    }
+    });
   },
 
   async fetchDailyPlaysSince(sinceISO: string): Promise<Record<string, number> | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase.rpc('fetch_daily_plays_since', {
-        p_since: sinceISO
-      });
+    return dedupeRequest(`daily_plays_since:${sinceISO}`, async () => {
+      try {
+        const { data, error } = await supabase.rpc('fetch_daily_plays_since', {
+          p_since: sinceISO
+        });
 
-      if (error) {
-        console.warn('Supabase fetchDailyPlaysSince error:', error.message);
+        if (error) {
+          console.warn('Supabase fetchDailyPlaysSince error:', error.message);
+          return null;
+        }
+
+        const map: Record<string, number> = {};
+        (data || []).forEach((row: any) => {
+          if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
+        });
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchDailyPlaysSince failed:', e);
         return null;
       }
-
-      const map: Record<string, number> = {};
-      (data || []).forEach((row: any) => {
-        if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
-      });
-      return map;
-    } catch (e) {
-      console.warn('Supabase fetchDailyPlaysSince failed:', e);
-      return null;
-    }
+    });
   },
 
   async fetchDailyPlays24h(): Promise<Record<string, number> | null> {
@@ -1252,39 +1642,41 @@ return null;
   // --- DAILY CHART & SNAPSHOTS ---
   async fetchDailyChart(): Promise<{ chart: DailyChartTrack[]; snapshot: Record<string, number>; lastUpdate: string | null } | null> {
     if (!supabase) return null;
-    try {
-      const { data, error } = await supabase
-        .from('daily_chart')
-        .select('track_id, track_data, daily_plays');
-      if (error) {
-        console.warn('Supabase fetchDailyChart error:', error.message);
+    return dedupeRequest('daily_chart', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('daily_chart')
+          .select('track_id, track_data, daily_plays');
+        if (error) {
+          console.warn('Supabase fetchDailyChart error:', error.message);
+          return null;
+        }
+        if (!data || data.length === 0) return null;
+
+        const chart: DailyChartTrack[] = [];
+        let snapshot: Record<string, number> = {};
+        let lastUpdate: string | null = null;
+
+        data.forEach((row: any) => {
+          if (row.track_id === '__META__') {
+            snapshot = row.track_data?.snapshot || {};
+            lastUpdate = row.track_data?.lastUpdate || null;
+          } else if (row.track_data) {
+            chart.push({
+              ...row.track_data,
+              dailyPlays: Number(row.daily_plays) || Number(row.track_data?.dailyPlays) || 0
+            });
+          }
+        });
+
+        chart.sort((a, b) => (b.dailyPlays || 0) - (a.dailyPlays || 0));
+
+        return { chart, snapshot, lastUpdate };
+      } catch (e) {
+        console.warn('Supabase fetchDailyChart failed:', e);
         return null;
       }
-      if (!data || data.length === 0) return null;
-
-      const chart: DailyChartTrack[] = [];
-      let snapshot: Record<string, number> = {};
-      let lastUpdate: string | null = null;
-
-      data.forEach((row: any) => {
-        if (row.track_id === '__META__') {
-          snapshot = row.track_data?.snapshot || {};
-          lastUpdate = row.track_data?.lastUpdate || null;
-        } else if (row.track_data) {
-          chart.push({
-            ...row.track_data,
-            dailyPlays: Number(row.daily_plays) || Number(row.track_data?.dailyPlays) || 0
-          });
-        }
-      });
-
-      chart.sort((a, b) => (b.dailyPlays || 0) - (a.dailyPlays || 0));
-
-      return { chart, snapshot, lastUpdate };
-    } catch (e) {
-      console.warn('Supabase fetchDailyChart failed:', e);
-      return null;
-    }
+    });
   },
 
   async saveDailyChart(chart: DailyChartTrack[], snapshot: Record<string, number>, lastUpdate: string | null): Promise<boolean> {
@@ -1467,28 +1859,40 @@ return null;
     }
   },
 
-  // --- REALTIME SUBSCRIPTION ---
-  subscribeToChanges(onUpdate: (table: string) => void): (() => void) | null {
+  // --- SCOPED REALTIME SUBSCRIPTION (Artist Hub / Moderation only) ---
+  subscribeToHubChanges(
+    options: { isModerator?: boolean; artistId?: string },
+    onUpdate: (table: string) => void
+  ): (() => void) | null {
     if (!supabase) return null;
+    if (!options.isModerator && !options.artistId) return null;
+
     try {
-      const channel = supabase
-        .channel('huevify_realtime')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'releases' }, () => onUpdate('releases'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'playlists' }, () => onUpdate('playlists'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'track_plays' }, () => onUpdate('track_plays'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_accounts' }, () => onUpdate('artist_accounts'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'moderator_accounts' }, () => onUpdate('moderator_accounts'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'release_drafts' }, () => onUpdate('release_drafts'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'daily_chart' }, () => onUpdate('daily_chart'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests' }, () => onUpdate('profile_edit_requests'))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests' }, () => onUpdate('artist_verification_requests'))
-        .subscribe();
+      const channel = supabase.channel('huevify_hub_realtime');
+
+      if (options.isModerator) {
+        channel
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'releases' }, () => onUpdate('releases'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_accounts' }, () => onUpdate('artist_accounts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests' }, () => onUpdate('profile_edit_requests'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests' }, () => onUpdate('artist_verification_requests'));
+      } else if (options.artistId) {
+        const aid = options.artistId;
+        channel
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'releases', filter: `artist_id=eq.${aid}` }, () => onUpdate('releases'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_accounts', filter: `id=eq.${aid}` }, () => onUpdate('artist_accounts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests', filter: `artist_id=eq.${aid}` }, () => onUpdate('profile_edit_requests'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests', filter: `artist_id=eq.${aid}` }, () => onUpdate('artist_verification_requests'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'release_drafts', filter: `artist_id=eq.${aid}` }, () => onUpdate('release_drafts'));
+      }
+
+      channel.subscribe();
 
       return () => {
-        supabase.removeChannel(channel);
+        supabase?.removeChannel(channel);
       };
     } catch (e) {
-      console.warn('Failed to subscribe to Supabase realtime changes:', e);
+      console.warn('Failed to subscribe to Supabase hub realtime changes:', e);
       return null;
     }
   },
@@ -2433,69 +2837,75 @@ return null;
 
   // --- TRACK LYRICS (Live synced lyrics table) ---
   async fetchLyricsByHueq(hueq: string): Promise<{ lyrics?: string; syncedLyrics?: LyricsLine[] } | null> {
-    if (!supabase || !hueq) return null;
-    try {
-      const clean = hueq.trim().toUpperCase();
-      const { data, error } = await supabase
-        .from('track_lyrics')
-        .select('id, hueq, track_id, lyrics, synced_lyrics')
-        .or(`hueq.eq.${clean},hueq.eq.${hueq.trim()}`)
-        .limit(1)
-        .maybeSingle();
-
-      if (error) {
-        console.warn('Supabase fetchLyricsByHueq error:', error.message);
-        return null;
-      }
-      if (!data) return null;
-
-      return {
-        lyrics: data.lyrics || undefined,
-        syncedLyrics: data.synced_lyrics || undefined
-      };
-    } catch (e) {
-      console.warn('Supabase fetchLyricsByHueq failed:', e);
-      return null;
-    }
+    return this.fetchLyrics({ hueq });
   },
 
   async fetchLyricsByTrackId(trackId: string): Promise<{ lyrics?: string; syncedLyrics?: LyricsLine[] } | null> {
-    if (!supabase || !trackId) return null;
-    try {
-      const { data, error } = await supabase
-        .from('track_lyrics')
-        .select('id, hueq, track_id, lyrics, synced_lyrics')
-        .eq('track_id', trackId.trim())
-        .limit(1)
-        .maybeSingle();
-
-      if (error) {
-        console.warn('Supabase fetchLyricsByTrackId error:', error.message);
-        return null;
-      }
-      if (!data) return null;
-
-      return {
-        lyrics: data.lyrics || undefined,
-        syncedLyrics: data.synced_lyrics || undefined
-      };
-    } catch (e) {
-      console.warn('Supabase fetchLyricsByTrackId failed:', e);
-      return null;
-    }
+    return this.fetchLyrics({ trackId });
   },
 
   async fetchLyrics(query: { hueq?: string; trackId?: string }): Promise<{ lyrics?: string; syncedLyrics?: LyricsLine[] } | null> {
     if (!supabase) return null;
-    if (query.hueq) {
-      const res = await this.fetchLyricsByHueq(query.hueq);
-      if (res && (res.lyrics || res.syncedLyrics)) return res;
+    const rawHueq = query.hueq?.trim();
+    const cleanHueq = rawHueq ? rawHueq.toUpperCase() : undefined;
+    const cleanTrackId = query.trackId?.trim();
+    if (!cleanHueq && !cleanTrackId) return null;
+
+    const cacheKeys = getLyricsCacheKeys({ hueq: cleanHueq, trackId: cleanTrackId });
+    const now = Date.now();
+    for (const ck of cacheKeys) {
+      const mem = lyricsMemoryCache.get(ck);
+      if (mem) {
+        const ttl = mem.value ? LYRICS_CACHE_HIT_TTL_MS : LYRICS_CACHE_MISS_TTL_MS;
+        if (now - mem.cachedAt < ttl) {
+          return mem.value;
+        }
+      }
     }
-    if (query.trackId) {
-      const res = await this.fetchLyricsByTrackId(query.trackId);
-      if (res && (res.lyrics || res.syncedLyrics)) return res;
-    }
-    return null;
+
+    const dedupeKey = `lyrics:${cleanHueq || ''}:${cleanTrackId || ''}`;
+    return dedupeRequest(dedupeKey, async () => {
+      try {
+        const filters: string[] = [];
+        if (cleanHueq) {
+          filters.push(`hueq.eq.${cleanHueq}`);
+          if (rawHueq && rawHueq !== cleanHueq) {
+            filters.push(`hueq.eq.${rawHueq}`);
+          }
+        }
+        if (cleanTrackId) {
+          filters.push(`track_id.eq.${cleanTrackId}`);
+        }
+
+        const { data, error } = await supabase
+          .from('track_lyrics')
+          .select('id, hueq, track_id, lyrics, synced_lyrics')
+          .or(filters.join(','))
+          .limit(2);
+
+        if (error) {
+          console.warn('Supabase fetchLyrics error:', error.message);
+          return null;
+        }
+
+        const rows = data || [];
+        const matched =
+          (cleanHueq && rows.find((r: any) => (r.hueq || '').trim().toUpperCase() === cleanHueq && (r.lyrics || r.synced_lyrics))) ||
+          (cleanTrackId && rows.find((r: any) => (r.track_id || '').trim() === cleanTrackId && (r.lyrics || r.synced_lyrics))) ||
+          rows[0];
+
+        const value = matched && (matched.lyrics || matched.synced_lyrics)
+          ? { lyrics: matched.lyrics || undefined, syncedLyrics: matched.synced_lyrics || undefined }
+          : null;
+
+        const entry = { cachedAt: Date.now(), value };
+        cacheKeys.forEach(ck => lyricsMemoryCache.set(ck, entry));
+        return value;
+      } catch (e) {
+        console.warn('Supabase fetchLyrics failed:', e);
+        return null;
+      }
+    });
   },
 
   async saveTrackLyrics(data: {
@@ -2514,6 +2924,10 @@ return null;
         console.warn('saveTrackLyrics: Neither hueq nor trackId provided');
         return { success: false, error: 'Neither hueq nor trackId provided' };
       }
+
+      // Invalidate local lyrics cache so updated lyrics appear immediately
+      getLyricsCacheKeys({ hueq: cleanHueq || undefined, trackId: cleanTrackId || undefined })
+        .forEach(ck => lyricsMemoryCache.delete(ck));
 
       const row: any = {
         hueq: cleanHueq,

@@ -21,6 +21,7 @@ export interface Track {
   artist: string;
   album: string;
   cover: string; // Keep for track display consistency, usually points to active album cover
+  coverThumb?: string; // Lightweight thumbnail for lists/cards
   duration: number; // in seconds
   url: string; // audio source
   plays: number;
@@ -67,6 +68,7 @@ export interface Album {
   title: string;
   artist: string;
   covers: string[]; // Changed from single cover to array
+  coverThumbs?: string[]; // Optional lightweight cover thumbnails
   trackIds: string[];
   year: number;
   releaseDate?: string; // ISO string for full date display
@@ -87,9 +89,10 @@ export interface Album {
 export interface User {
   id: string;
   username: string;
-  password: string; // Stored locally for this prototype
+  password: string; // Never persisted in public client cache
   displayName: string;
-  avatar?: string; // Base64
+  avatar?: string; // Base64 or URL
+  avatarThumb?: string;
 }
 
 export interface AppSettings {
@@ -161,6 +164,7 @@ export interface ArtistAccount {
   username: string; // Login username
   password: string; 
   avatar?: string;
+  avatarThumb?: string;
   bio?: string; // Artist Description
   status: ArtistVerificationStatus; // Account registration status
   isVerified?: boolean; // True when verified as "Подтвержденный артист"
@@ -216,6 +220,7 @@ export interface ReleaseRequest {
   genre: string;
   label: string;
   covers: string[]; // Array of covers
+  coverThumbs?: string[]; // Lightweight thumbnails matching covers array
   additionalMainArtists?: string[];
   
   // Tracks

@@ -7,6 +7,7 @@ import {
   ArrowLeft, X 
 } from './Icons.tsx';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
+import { SmartImage } from './SmartImage.tsx';
 
 interface TrackMenuModalProps {
   track: Track | null;
@@ -144,8 +145,10 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
             {/* Track Info Header */}
             <div className="flex items-center justify-between gap-3 pb-4 border-b border-white/10 mb-2">
               <div className="flex items-center gap-3 overflow-hidden min-w-0">
-                <img 
+                <SmartImage 
                   src={coverUrl} 
+                  thumbSrc={track.coverThumb}
+                  useThumb={true}
                   alt={track.title} 
                   className="w-12 h-12 rounded-xl object-cover shrink-0 shadow-md"
                 />
@@ -314,7 +317,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       {artistImg ? (
-                        <img src={artistImg} alt={artistName} className="w-11 h-11 rounded-full object-cover shrink-0 shadow" />
+                        <SmartImage src={artistImg} useThumb={true} alt={artistName} className="w-11 h-11 rounded-full object-cover shrink-0 shadow" />
                       ) : (
                         <div className="w-11 h-11 rounded-full bg-white/10 flex items-center justify-center shrink-0">
                           <User size={20} className="text-white/70" />
@@ -358,7 +361,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-11 h-11 bg-white/10 flex items-center justify-center rounded-lg overflow-hidden shrink-0">
                       {pl.customCover ? (
-                        <img src={pl.customCover} alt={pl.name} className="w-full h-full object-cover" />
+                        <SmartImage src={pl.customCover} useThumb={true} alt={pl.name} className="w-full h-full object-cover" />
                       ) : (
                         <ListMusic size={20} className="text-white/70" />
                       )}

@@ -9,6 +9,7 @@ import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { PlayMode, Track } from '../types.ts';
 import { extractColorFromImage, getCachedColor, getHashPalette, ExtractedColors } from '../utils/colorExtractor.ts';
 import { TrackMenuModal } from './TrackMenuModal.tsx';
+import { SmartImage } from './SmartImage.tsx';
 
 const formatTime = (seconds: number) => {
     if (!seconds) return "0:00";
@@ -306,10 +307,11 @@ export const FullScreenPlayer = () => {
               boxShadow: `0 24px 50px -12px rgba(0,0,0,0.8), 0 10px 32px -8px ${palette.primary}`
             }}
           >
-            <img 
-              src={cover} 
+            <SmartImage 
+              src={cover}
+              useThumb={false}
+              priority={true}
               alt={currentTrack.title} 
-              crossOrigin="anonymous"
               className="w-full h-full object-cover" 
               onLoad={() => {
                 if (!getCachedColor(cover)) {

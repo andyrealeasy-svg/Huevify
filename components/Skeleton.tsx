@@ -48,14 +48,14 @@ export const SkeletonMediaCards = ({ count = 5, round = false }: SkeletonMediaCa
   </div>
 );
 
-export const SkeletonFeatureCards = ({ count = 3 }: { count?: number }) => (
-  <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+export const SkeletonFeatureCards = ({ count = 6 }: { count?: number }) => (
+  <div className="grid grid-cols-2 gap-2.5 md:grid-cols-2 lg:grid-cols-3 md:gap-4">
     {Array.from({ length: count }, (_, index) => (
-      <div key={index} className="flex h-20 items-center gap-4 overflow-hidden rounded-xl bg-white/[0.04] p-3">
-        <SkeletonBlock className="h-14 w-14 shrink-0 rounded-lg" />
-        <div className="flex flex-1 flex-col gap-2">
-          <SkeletonBlock className="h-4 w-2/3" />
-          <SkeletonBlock className="h-3 w-1/3" />
+      <div key={index} className="flex h-14 md:h-20 items-center gap-2.5 md:gap-4 overflow-hidden rounded-xl bg-white/[0.04] p-2 md:p-3">
+        <SkeletonBlock className="h-10 w-10 md:h-14 md:w-14 shrink-0 rounded-lg" />
+        <div className="flex flex-1 flex-col gap-1.5 md:gap-2 min-w-0">
+          <SkeletonBlock className="h-3.5 md:h-4 w-3/4" />
+          <SkeletonBlock className="h-2.5 md:h-3 w-1/2 hidden md:block" />
         </div>
       </div>
     ))}

@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
 import { Search as SearchIcon, Play, Heart, ListMusic, User, ArrowLeft, Music2 } from '../components/Icons.tsx';
 import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
 import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
 import { TrackRow } from '../components/TrackRow.tsx';
 import { extractReleaseDateParts } from '../utils/dateUtils.ts';
+import { SmartImage } from '../components/SmartImage.tsx';
+import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
 
 const formatDuration = (seconds: number) => {
     // Ensure seconds is an integer to avoid float residuals like .123 showing up in modulo
@@ -24,31 +26,33 @@ export const Search = () => {
   const [query, setQuery] = useState("");
   const [selectedGenreYear, setSelectedGenreYear] = useState<string>("all");
 
-  const filteredTracks = tracks.filter(t => {
+  const filteredTracks = useMemo(() => {
     const q = query.toLowerCase();
-    const matchesQuery = t.title.toLowerCase().includes(q) || 
-      t.artist.toLowerCase().includes(q) ||
-      t.album.toLowerCase().includes(q) ||
-      (t.mainArtists && t.mainArtists.some(a => a.toLowerCase().includes(q))) ||
-      (t.feat && t.feat.toLowerCase().includes(q));
-    
-    if (!appSettings.allowExplicitContent && t.explicit) return false;
-    
-    return matchesQuery;
-  });
+    return tracks.filter(t => {
+      const matchesQuery = t.title.toLowerCase().includes(q) || 
+        t.artist.toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q) ||
+        (t.mainArtists && t.mainArtists.some(a => a.toLowerCase().includes(q))) ||
+        (t.feat && t.feat.toLowerCase().includes(q));
+      
+      if (!appSettings.allowExplicitContent && t.explicit) return false;
+      
+      return matchesQuery;
+    });
+  }, [tracks, query, appSettings.allowExplicitContent]);
 
   // Filter Public Playlists
-  const filteredPlaylists = playlists.filter(p => 
+  const filteredPlaylists = useMemo(() => playlists.filter(p => 
     !p.isSystem && 
     p.isPublic &&
     p.name.toLowerCase().includes(query.toLowerCase())
-  );
+  ), [playlists, query]);
 
   // Filter Artists
-  const filteredArtists = existingArtists.filter(a => a.toLowerCase().includes(query.toLowerCase()));
+  const filteredArtists = useMemo(() => existingArtists.filter(a => a.toLowerCase().includes(query.toLowerCase())), [existingArtists, query]);
 
   // Filter Albums
-  const filteredAlbums = albums.filter(a => {
+  const filteredAlbums = useMemo(() => albums.filter(a => {
     const q = query.toLowerCase();
     const allAlbumArtists = [a.artist, ...(a.mainArtists || [])];
     const matchesTitle = a.title.toLowerCase().includes(q);
@@ -64,7 +68,7 @@ export const Search = () => {
     }
 
     return true;
-  });
+  }), [albums, tracks, query, appSettings.allowExplicitContent]);
 
   // Restricted Genres with translation keys
   const genres = [
@@ -134,7 +138,7 @@ export const Search = () => {
       return '';
   };
 
-  const getGenreImage = (genreName: string) => {
+  const getGenreMedia = (genreName: string): { src: string | null; thumb?: string } => {
       const targetKey = normalizeGenre(genreName);
 
       // Find albums whose primary genre matches this genre, sorted by total plays descending
@@ -151,7 +155,8 @@ export const Search = () => {
       if (genreAlbums.length > 0) {
           const topAlbum = genreAlbums[0];
           const cover = getAlbumCover ? getAlbumCover(topAlbum.id) : (topAlbum.covers?.[0] || null);
-          if (cover) return cover;
+          const thumb = topAlbum.coverThumbs?.[0];
+          if (cover) return { src: cover, thumb };
       }
 
       // If no full album, check any release in this genre
@@ -166,133 +171,166 @@ export const Search = () => {
       if (anyGenreReleases.length > 0) {
           const topRelease = anyGenreReleases[0];
           const cover = getAlbumCover ? getAlbumCover(topRelease.id) : (topRelease.covers?.[0] || null);
-          if (cover) return cover;
+          const thumb = topRelease.coverThumbs?.[0];
+          if (cover) return { src: cover, thumb };
       }
 
       // Fallback: If no albums exist at all for this genre, use top track in this genre
       const genreTracks = tracks.filter(t => !t.isUnreleased && (normalizeGenre(t.genre) === targetKey || t.genre === genreName || (t.genre && t.genre.includes(genreName))));
-      if (genreTracks.length === 0) return null;
+      if (genreTracks.length === 0) return { src: null };
       const topTrack = [...genreTracks].sort((a, b) => (b.plays || 0) - (a.plays || 0))[0];
-      return getTrackCover(topTrack);
+      return { src: getTrackCover(topTrack), thumb: topTrack.coverThumb };
   };
 
+  // Pre-compute Genre View data unconditionally before early returns so React Hooks rules hold cleanly
+  const genreComputed = useMemo(() => {
+    if (view.type !== 'GENRE') return null;
+    const genreId = view.id;
+    const genreObj = genres.find(g => g.id === genreId);
+    const genreDisplayName = genreObj ? t(genreObj.key) : genreId;
+    const targetGenreKey = normalizeGenre(genreId);
+
+    const genreTracks = tracks
+        .filter(t => {
+            if (t.isUnreleased) return false;
+            const match = normalizeGenre(t.genre) === targetGenreKey || t.genre === genreId || (t.genre && t.genre.includes(genreId));
+            if (!appSettings.allowExplicitContent && t.explicit) return false;
+            return match;
+        })
+        .sort((a, b) => (b.plays || 0) - (a.plays || 0));
+
+    const genreAlbums = albums
+        .filter(a => {
+            if (a.isUpcoming || a.isAnnouncement) return false;
+            if (a.type === 'Single') return false; 
+            const mainGenre = getAlbumMainGenre(a);
+            if (!mainGenre) return false;
+            if (normalizeGenre(mainGenre) !== targetGenreKey) return false;
+
+            const albumTracks = tracks.filter(t => a.trackIds?.includes(t.id));
+            if (albumTracks.length === 0) return false;
+            if (!appSettings.allowExplicitContent && albumTracks.every(t => t.explicit)) return false;
+            return true;
+        })
+        .sort((a, b) => {
+            const diff = getAlbumPlays(b) - getAlbumPlays(a);
+            if (diff !== 0) return diff;
+            return (b.year || 0) - (a.year || 0);
+        });
+
+    const getTrackYear = (track: any): number | null => {
+        const alb = albums.find(a => a.trackIds && a.trackIds.includes(track.id));
+        if (alb?.year) return alb.year;
+        if (alb?.releaseDate) {
+            const y = extractReleaseDateParts(alb.releaseDate)?.year;
+            if (y !== undefined) return y;
+        }
+
+        if (track.id && typeof track.id === 'string' && track.id.startsWith('dist_trk_')) {
+            const parts = track.id.split('_');
+            const reqId = parts.slice(2, -1).join('_');
+            const matchedReq = releaseRequests?.find(r => r.id === reqId);
+            if (matchedReq?.releaseDate) {
+                const y = extractReleaseDateParts(matchedReq.releaseDate)?.year;
+                if (y !== undefined) return y;
+            }
+        }
+
+        if (track.album) {
+            const albByTitle = albums.find(a => a.title && a.title.trim().toLowerCase() === track.album.trim().toLowerCase());
+            if (albByTitle?.year) return albByTitle.year;
+            if (albByTitle?.releaseDate) {
+                const y = extractReleaseDateParts(albByTitle.releaseDate)?.year;
+                if (y !== undefined) return y;
+            }
+        }
+
+        const req = releaseRequests?.find(r => 
+            r.tracks?.some(t => (t as any).id === track.id || (t.title && track.title && t.title.trim().toLowerCase() === track.title.trim().toLowerCase())) ||
+            (r.title && track.album && r.title.trim().toLowerCase() === track.album.trim().toLowerCase())
+        );
+        if (req?.releaseDate) {
+            const y = extractReleaseDateParts(req.releaseDate)?.year;
+            if (y !== undefined) return y;
+        }
+
+        if (track.year && typeof track.year === 'number') {
+            return track.year;
+        }
+
+        return null;
+    };
+
+    const yearMap: Record<string, typeof genreTracks> = {};
+    for (const track of genreTracks) {
+        const yr = getTrackYear(track);
+        const key = yr ? String(yr) : 'other';
+        if (!yearMap[key]) yearMap[key] = [];
+        yearMap[key].push(track);
+    }
+
+    for (const key of Object.keys(yearMap)) {
+        yearMap[key].sort((a, b) => (b.plays || 0) - (a.plays || 0));
+    }
+
+    const sortedYearKeys = Object.keys(yearMap).sort((a, b) => {
+        if (a === 'other') return 1;
+        if (b === 'other') return -1;
+        return Number(b) - Number(a);
+    });
+
+    const tracksByYear = sortedYearKeys.map(k => ({
+        yearKey: k,
+        yearLabel: k === 'other' ? (t('otherYears') || 'Другие') : k,
+        tracks: yearMap[k]
+    }));
+
+    const activeYearKey = tracksByYear.some(g => g.yearKey === selectedGenreYear) ? selectedGenreYear : 'all';
+    const displayYearGroups = activeYearKey === 'all'
+        ? tracksByYear
+        : tracksByYear.filter(g => g.yearKey === activeYearKey);
+
+    const flatGenreEntries = displayYearGroups.flatMap(g =>
+      g.tracks.map(track => ({ yearKey: g.yearKey, yearLabel: g.yearLabel, track, fullGroupTracks: g.tracks }))
+    );
+
+    const genreColor = genreObj?.color || 'bg-gray-600';
+
+    return {
+      genreId,
+      genreDisplayName,
+      genreColor,
+      genreTracks,
+      genreAlbums,
+      tracksByYear,
+      activeYearKey,
+      displayYearGroups,
+      flatGenreEntries
+    };
+  }, [view, tracks, albums, releaseRequests, appSettings.allowExplicitContent, selectedGenreYear, t]);
+
+  const paginatedGenreEntries = useInfinitePagination(
+    genreComputed?.flatGenreEntries || [],
+    25,
+    genreComputed ? `genre:${genreComputed.genreId}:${genreComputed.activeYearKey}` : 'genre_idle'
+  );
+
+  const paginatedArtists = useInfinitePagination(filteredArtists, 25, `s_art:${query}`);
+  const paginatedTracks = useInfinitePagination(filteredTracks, 25, `s_trk:${query}`);
+  const paginatedAlbums = useInfinitePagination(filteredAlbums, 25, `s_alb:${query}`);
+  const paginatedPlaylists = useInfinitePagination(filteredPlaylists, 25, `s_pls:${query}`);
+
   // --- GENRE VIEW ---
-  if (view.type === 'GENRE') {
-      const genreId = view.id;
-      // Get display name from ID
-      const genreObj = genres.find(g => g.id === genreId);
-      const genreDisplayName = genreObj ? t(genreObj.key) : genreId;
+  if (view.type === 'GENRE' && genreComputed) {
+      const { genreDisplayName, genreColor, genreTracks, genreAlbums, tracksByYear, activeYearKey, displayYearGroups } = genreComputed;
 
-      const targetGenreKey = normalizeGenre(genreId);
-
-      // Filter tracks by genre and explicit settings, sorted by popularity (plays descending)
-      const genreTracks = tracks
-          .filter(t => {
-              if (t.isUnreleased) return false;
-              const match = normalizeGenre(t.genre) === targetGenreKey || t.genre === genreId || (t.genre && t.genre.includes(genreId));
-              if (!appSettings.allowExplicitContent && t.explicit) return false;
-              return match;
-          })
-          .sort((a, b) => (b.plays || 0) - (a.plays || 0));
-
-      // Filter albums: Must match the page's genre as its MAIN genre AND NOT be a Single,
-      // sorted by total album plays descending (popularity)
-      const genreAlbums = albums
-          .filter(a => {
-              if (a.isUpcoming || a.isAnnouncement) return false;
-              if (a.type === 'Single') return false; 
-              const mainGenre = getAlbumMainGenre(a);
-              if (!mainGenre) return false;
-              if (normalizeGenre(mainGenre) !== targetGenreKey) return false;
-
-              const albumTracks = tracks.filter(t => a.trackIds?.includes(t.id));
-              if (albumTracks.length === 0) return false;
-              if (!appSettings.allowExplicitContent && albumTracks.every(t => t.explicit)) return false;
-              return true;
-          })
-          .sort((a, b) => {
-              const diff = getAlbumPlays(b) - getAlbumPlays(a);
-              if (diff !== 0) return diff;
-              return (b.year || 0) - (a.year || 0);
-          });
-
-      // Get track release year
-      const getTrackYear = (track: any): number | null => {
-          const alb = albums.find(a => a.trackIds && a.trackIds.includes(track.id));
-          if (alb?.year) return alb.year;
-          if (alb?.releaseDate) {
-              const y = extractReleaseDateParts(alb.releaseDate)?.year;
-              if (y !== undefined) return y;
-          }
-
-          if (track.id && typeof track.id === 'string' && track.id.startsWith('dist_trk_')) {
-              const parts = track.id.split('_');
-              const reqId = parts.slice(2, -1).join('_');
-              const matchedReq = releaseRequests?.find(r => r.id === reqId);
-              if (matchedReq?.releaseDate) {
-                  const y = extractReleaseDateParts(matchedReq.releaseDate)?.year;
-                  if (y !== undefined) return y;
-              }
-          }
-
-          if (track.album) {
-              const albByTitle = albums.find(a => a.title && a.title.trim().toLowerCase() === track.album.trim().toLowerCase());
-              if (albByTitle?.year) return albByTitle.year;
-              if (albByTitle?.releaseDate) {
-                  const y = extractReleaseDateParts(albByTitle.releaseDate)?.year;
-                  if (y !== undefined) return y;
-              }
-          }
-
-          const req = releaseRequests?.find(r => 
-              r.tracks?.some(t => (t as any).id === track.id || (t.title && track.title && t.title.trim().toLowerCase() === track.title.trim().toLowerCase())) ||
-              (r.title && track.album && r.title.trim().toLowerCase() === track.album.trim().toLowerCase())
-          );
-          if (req?.releaseDate) {
-              const y = extractReleaseDateParts(req.releaseDate)?.year;
-              if (y !== undefined) return y;
-          }
-
-          if (track.year && typeof track.year === 'number') {
-              return track.year;
-          }
-
-          return null;
-      };
-
-      // Group genre tracks by year
-      const yearMap: Record<string, typeof genreTracks> = {};
-      for (const track of genreTracks) {
-          const yr = getTrackYear(track);
-          const key = yr ? String(yr) : 'other';
-          if (!yearMap[key]) yearMap[key] = [];
-          yearMap[key].push(track);
-      }
-
-      // Sort each year's tracks by popularity (plays descending)
-      for (const key of Object.keys(yearMap)) {
-          yearMap[key].sort((a, b) => (b.plays || 0) - (a.plays || 0));
-      }
-
-      // Sort years descending (e.g. 2026, 2025, 2024, ..., 'other' at end)
-      const sortedYearKeys = Object.keys(yearMap).sort((a, b) => {
-          if (a === 'other') return 1;
-          if (b === 'other') return -1;
-          return Number(b) - Number(a);
+      // Build visible year groups preserving year headers and full track count badges
+      const visibleByYearKey = new Map<string, typeof genreTracks>();
+      paginatedGenreEntries.visibleItems.forEach(entry => {
+        const list = visibleByYearKey.get(entry.yearKey) || [];
+        list.push(entry.track);
+        visibleByYearKey.set(entry.yearKey, list);
       });
-
-      const tracksByYear = sortedYearKeys.map(k => ({
-          yearKey: k,
-          yearLabel: k === 'other' ? (t('otherYears') || 'Другие') : k,
-          tracks: yearMap[k]
-      }));
-
-      const activeYearKey = tracksByYear.some(g => g.yearKey === selectedGenreYear) ? selectedGenreYear : 'all';
-      const displayYearGroups = activeYearKey === 'all'
-          ? tracksByYear
-          : tracksByYear.filter(g => g.yearKey === activeYearKey);
-      
-      const genreColor = genres.find(g => g.id === genreId)?.color || 'bg-gray-600';
 
       return (
           <div className="h-full overflow-y-auto pb-32 relative w-full page-enter">
@@ -327,7 +365,7 @@ export const Search = () => {
                                     className="w-[150px] md:w-[180px] p-3 md:p-4 bg-surface hover:bg-surface-highlight rounded-lg cursor-pointer group snap-start flex-shrink-0 hover-scale"
                                   >
                                       <div className="relative mb-3 md:mb-4 w-full aspect-square">
-                                          <img src={getAlbumCover ? getAlbumCover(album.id) : (album.covers?.[0] || '')} className="w-full h-full object-cover rounded shadow-lg" alt="" />
+                                          <SmartImage src={getAlbumCover ? getAlbumCover(album.id) : (album.covers?.[0] || '')} thumbSrc={album.coverThumbs?.[0]} useThumb={true} className="w-full h-full object-cover rounded shadow-lg" alt={album.title} />
                                           <div className="absolute bottom-2 right-2 w-12 h-12 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300">
                                               <Play fill="black" size={24} className="text-black ml-1" />
                                           </div>
@@ -387,29 +425,38 @@ export const Search = () => {
                       <div className="text-secondary">No tracks found in this genre.</div>
                   ) : (
                       <div className="flex flex-col gap-8">
-                          {displayYearGroups.map(group => (
-                              <div key={group.yearKey} className="flex flex-col">
-                                  <div className="flex items-baseline justify-between border-b border-surface-highlight/30 pb-2 mb-3">
-                                      <div className="flex items-baseline gap-2.5">
-                                          <h3 className="text-xl md:text-2xl font-bold text-white tracking-tight">{group.yearLabel}</h3>
-                                          <span className="text-xs text-secondary font-medium">
-                                              {group.tracks.length} {group.tracks.length === 1 ? t('trackOne') : t('tracksCount')}
-                                          </span>
+                          {displayYearGroups.map(group => {
+                              const visibleGroupTracks = visibleByYearKey.get(group.yearKey);
+                              if (!visibleGroupTracks || visibleGroupTracks.length === 0) return null;
+                              return (
+                                  <div key={group.yearKey} className="flex flex-col">
+                                      <div className="flex items-baseline justify-between border-b border-surface-highlight/30 pb-2 mb-3">
+                                          <div className="flex items-baseline gap-2.5">
+                                              <h3 className="text-xl md:text-2xl font-bold text-white tracking-tight">{group.yearLabel}</h3>
+                                              <span className="text-xs text-secondary font-medium">
+                                                  {group.tracks.length} {group.tracks.length === 1 ? t('trackOne') : t('tracksCount')}
+                                              </span>
+                                          </div>
+                                      </div>
+
+                                      <div className="flex flex-col gap-1">
+                                          {visibleGroupTracks.map((track, idx) => (
+                                              <TrackRow
+                                                  key={track.id}
+                                                  track={track}
+                                                  index={idx}
+                                                  queue={group.tracks}
+                                              />
+                                          ))}
                                       </div>
                                   </div>
-
-                                  <div className="flex flex-col gap-1">
-                                      {group.tracks.map((track, idx) => (
-                                          <TrackRow
-                                              key={track.id}
-                                              track={track}
-                                              index={idx}
-                                              queue={group.tracks}
-                                          />
-                                      ))}
-                                  </div>
+                              );
+                          })}
+                          {paginatedGenreEntries.hasMore && (
+                              <div ref={paginatedGenreEntries.sentinelRef} className="py-4 text-center text-xs text-secondary">
+                                  Загрузка треков...
                               </div>
-                          ))}
+                          )}
                       </div>
                   )}
               </div>
@@ -448,20 +495,26 @@ export const Search = () => {
            {filteredArtists.length > 0 && (
                <div>
                    <h2 className="text-xl font-bold mb-4">{t('artists')}</h2>
-                   <div className="flex gap-4 overflow-x-auto pb-2">
-                       {filteredArtists.map(artist => (
-                           <div key={artist} onClick={() => goToArtist(artist)} className="flex flex-col items-center gap-2 cursor-pointer hover:bg-surface-highlight p-4 rounded-lg transition min-w-[140px]">
-                               <div className="w-24 h-24 rounded-full overflow-hidden bg-zinc-800 shadow-lg">
-                                   {getArtistImage(artist) ? (
-                                       <img src={getArtistImage(artist)!} className="w-full h-full object-cover"/>
-                                   ) : (
-                                       <User size={48} className="text-secondary m-auto h-full p-4"/>
-                                   )}
+                   <div className="flex gap-4 overflow-x-auto pb-2 items-center">
+                       {paginatedArtists.visibleItems.map(artist => {
+                           const img = getArtistImage(artist);
+                           return (
+                               <div key={artist} onClick={() => goToArtist(artist)} className="flex flex-col items-center gap-2 cursor-pointer hover:bg-surface-highlight p-4 rounded-lg transition min-w-[140px]">
+                                   <div className="w-24 h-24 rounded-full overflow-hidden bg-zinc-800 shadow-lg">
+                                       {img ? (
+                                           <SmartImage src={img} useThumb={true} alt={artist} className="w-full h-full object-cover" />
+                                       ) : (
+                                           <User size={48} className="text-secondary m-auto h-full p-4"/>
+                                       )}
+                                   </div>
+                                   <div className="font-bold text-center">{artist}</div>
+                                   <div className="text-xs text-secondary bg-surface-highlight px-2 py-1 rounded-full">{t('artist')}</div>
                                </div>
-                               <div className="font-bold text-center">{artist}</div>
-                               <div className="text-xs text-secondary bg-surface-highlight px-2 py-1 rounded-full">{t('artist')}</div>
-                           </div>
-                       ))}
+                           );
+                       })}
+                       {paginatedArtists.hasMore && (
+                           <div ref={paginatedArtists.sentinelRef} className="min-w-[40px] h-10 shrink-0" />
+                       )}
                    </div>
                </div>
            )}
@@ -471,7 +524,7 @@ export const Search = () => {
              <div>
                 <h2 className="text-xl font-bold mb-4">{t('songs')}</h2>
                 <div className="flex flex-col gap-1">
-                 {filteredTracks.map((track, idx) => (
+                 {paginatedTracks.visibleItems.map((track, idx) => (
                    <TrackRow
                      key={track.id}
                      track={track}
@@ -479,6 +532,11 @@ export const Search = () => {
                      queue={filteredTracks}
                    />
                  ))}
+                 {paginatedTracks.hasMore && (
+                     <div ref={paginatedTracks.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                         Загрузка треков...
+                     </div>
+                 )}
                 </div>
              </div>
            )}
@@ -488,8 +546,9 @@ export const Search = () => {
                <div>
                    <h2 className="text-xl font-bold mb-4">{t('albums')}</h2>
                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                       {filteredAlbums.map(album => {
+                       {paginatedAlbums.visibleItems.map(album => {
                            const cover = album.covers?.[0];
+                           const coverThumb = album.coverThumbs?.[0];
                            const allAlbumArtists = Array.from(new Set([album.artist, ...(album.mainArtists || [])]));
                            const albumTracks = tracks.filter(t => album.trackIds.includes(t.id));
 
@@ -501,7 +560,7 @@ export const Search = () => {
                                >
                                    <div className="aspect-square mb-4 shadow-lg flex items-center justify-center rounded-md overflow-hidden bg-surface-highlight relative">
                                        {cover ? (
-                                           <img src={cover} alt={album.title} className="w-full h-full object-cover" />
+                                           <SmartImage src={cover} thumbSrc={coverThumb} useThumb={true} alt={album.title} className="w-full h-full object-cover" />
                                        ) : (
                                            <Music2 size={32} className="text-secondary" />
                                        )}
@@ -526,6 +585,11 @@ export const Search = () => {
                            );
                        })}
                    </div>
+                   {paginatedAlbums.hasMore && (
+                       <div ref={paginatedAlbums.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                           Загрузка альбомов...
+                       </div>
+                   )}
                </div>
            )}
 
@@ -534,11 +598,15 @@ export const Search = () => {
                <div>
                    <h2 className="text-xl font-bold mb-4">{t('publicPlaylists')}</h2>
                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                       {filteredPlaylists.map(pl => {
+                       {paginatedPlaylists.visibleItems.map(pl => {
                             let cover = pl.customCover;
+                            let coverThumb: string | undefined = undefined;
                             if (!cover && pl.tracks.length > 0) {
-                                const t = tracks.find(t => t.id === pl.tracks[0]);
-                                if (t) cover = getTrackCover(t);
+                                const firstTr = tracks.find(tr => tr.id === pl.tracks[0]);
+                                if (firstTr) {
+                                    cover = getTrackCover(firstTr);
+                                    coverThumb = firstTr.coverThumb;
+                                }
                             }
                             return (
                                 <div 
@@ -548,12 +616,23 @@ export const Search = () => {
                                 >
                                     <div className="aspect-square mb-4 shadow-lg flex items-center justify-center rounded-md overflow-hidden bg-surface-highlight relative">
                                         {cover ? (
-                                            <img src={cover} alt={pl.name} className="w-full h-full object-cover" />
+                                            <SmartImage src={cover} thumbSrc={coverThumb} useThumb={true} alt={pl.name} className="w-full h-full object-cover" />
                                         ) : (
                                             <ListMusic size={32} className="text-secondary" />
                                         )}
                                         {/* Overlay Play Button */}
-                                        <div className="absolute bottom-2 right-2 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300">
+                                        <div
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                const plTracks = (pl.tracks || [])
+                                                  .map((tid: string) => tracks.find(tr => tr.id === tid))
+                                                  .filter((tr): tr is NonNullable<typeof tr> => Boolean(tr && !tr.isUnreleased && tr.url));
+                                                if (plTracks.length > 0) {
+                                                    playTrack(plTracks[0], plTracks, undefined, pl.id);
+                                                }
+                                            }}
+                                            className="absolute bottom-2 right-2 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
+                                        >
                                             <Play fill="black" size={20} className="text-black ml-1" />
                                         </div>
                                     </div>
@@ -563,6 +642,11 @@ export const Search = () => {
                             );
                        })}
                    </div>
+                   {paginatedPlaylists.hasMore && (
+                       <div ref={paginatedPlaylists.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                           Загрузка плейлистов...
+                       </div>
+                   )}
                </div>
            )}
 
@@ -574,7 +658,7 @@ export const Search = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 animate-appear">
            {/* Genres Tiles */}
            {genres.map(genre => {
-             const cover = getGenreImage(genre.id);
+             const genreMedia = getGenreMedia(genre.id);
              return (
              <div 
                key={genre.id} 
@@ -586,9 +670,9 @@ export const Search = () => {
                }`}
              >
                 <span className="relative z-10">{t(genre.key)}</span>
-                {cover && (
+                {genreMedia.src && (
                     <div className="absolute -bottom-4 -right-8 w-32 h-32 rotate-[25deg] rounded-lg group-hover:rotate-[30deg] group-hover:scale-110 transition shadow-2xl overflow-hidden">
-                        <img src={cover} className="w-full h-full object-cover" />
+                        <SmartImage src={genreMedia.src} thumbSrc={genreMedia.thumb} useThumb={true} alt={t(genre.key)} className="w-full h-full object-cover" />
                     </div>
                 )}
              </div>
@@ -598,3 +682,4 @@ export const Search = () => {
     </div>
   );
 };
+

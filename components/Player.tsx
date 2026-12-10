@@ -5,6 +5,7 @@ import { PlayMode } from '../types.ts';
 import { extractColorFromImage } from '../utils/colorExtractor.ts';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { TrackMenuModal } from './TrackMenuModal.tsx';
+import { SmartImage } from './SmartImage.tsx';
 
 const formatTime = (seconds: number) => {
   if (!seconds) return "0:00";
@@ -161,8 +162,11 @@ export const Player = () => {
             }
         }}
       >
-        <img 
-          src={cover} 
+        <SmartImage 
+          src={cover}
+          thumbSrc={currentTrack.coverThumb}
+          useThumb={true}
+          priority={true}
           alt="Cover" 
           className="h-10 w-10 md:h-14 md:w-14 rounded md:rounded-md shadow-md mr-2.5 md:mr-4 flex-shrink-0 object-cover" 
         />

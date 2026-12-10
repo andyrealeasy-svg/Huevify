@@ -7,6 +7,6 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: true, // Enables access from mobile phone on the same network
-    port: 5173
+    port: 3000
   }
 })

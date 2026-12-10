@@ -2,10 +2,16 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest } from '../types';
 import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
-import { SupabaseService, isSupabaseConfigured, supabase } from '../services/supabase';
+import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
 import { getTelegramStartParam, decodeTelegramStartParam } from '../utils/telegramShare.ts';
-import { extractReleaseDateParts, getReleaseTimestamp } from '../utils/dateUtils.ts';
+import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs, getLocalDateKey, getNextLocalMidnightMs } from '../utils/dateUtils.ts';
 import { LibraryLoadingScreen } from '../components/Skeleton.tsx';
+
+export interface RecentContextItem {
+  type: 'ALBUM' | 'PLAYLIST';
+  id: string;
+  timestamp: number;
+}
 
 export interface ShareModalData {
   isOpen: boolean;
@@ -45,7 +51,6 @@ const migrateLegacyPlaylistTracks = (playlists: Playlist[], tracks: Track[]): Pl
 };
 const MONTHLY_PLAY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MONTHLY_PLAY_CACHE_KEY = 'huevify_monthly_track_plays_v2';
-const MONTHLY_PLAY_CACHE_TTL_MS = 5 * 60 * 1000;
 const TRACK_PLAY_LOG_OUTAGE_START = Date.UTC(2026, 10, 21);
 const TRACK_PLAY_LOG_OUTAGE_END = Date.UTC(2026, 11, 10);
 
@@ -215,6 +220,9 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     addToPlaylist: "Add to Playlist",
     newPlaylist: "New Playlist",
     recentlyPlayed: "Recently Played",
+    dailyMix: "Daily Mix",
+    dailyMixDesc: "20 tracks updated daily at 00:00 based on your genres, artists, and liked songs",
+    dailyMixLabel: "Made for you • 20 tracks",
     selectTrack: "Select a track to start listening",
     nowPlaying: "Now Playing",
     artistDash: "Artist Dashboard",
@@ -437,6 +445,9 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     addToPlaylist: "Добавить в плейлист",
     newPlaylist: "Новый плейлист",
     recentlyPlayed: "Недавно прослушано",
+    dailyMix: "Микс дня",
+    dailyMixDesc: "20 треков на основе ваших жанров, артистов и любимых треков",
+    dailyMixLabel: "Собрано для вас • 20 треков",
     selectTrack: "Выберите трек, чтобы начать прослушивание",
     nowPlaying: "Сейчас играет",
     artistDash: "Кабинет Артиста",
@@ -569,7 +580,9 @@ interface StoreContextType {
   playlists: Playlist[]; 
   likedPlaylistId: string; // Helper for dynamic ID
   recommendations: Track[];
+  dailyMix: Track[];
   recentlyPlayed: Track[];
+  recentContexts: RecentContextItem[];
   followedArtists: string[];
   currentTrack: Track | null;
   setCurrentTrack: React.Dispatch<React.SetStateAction<Track | null>>;
@@ -626,6 +639,7 @@ interface StoreContextType {
   deleteArtistAccount: (artistId: string) => void;
   changeArtistPassword: (newPass: string) => void;
   changeModeratorPassword: (newPass: string) => void;
+  reloadArtistAndModerationData: () => Promise<void>;
   
   // Mod Actions
   approveArtist: (id: string) => void;
@@ -712,7 +726,7 @@ interface StoreContextType {
   toggleFollowArtist: (artistName: string) => void;
   isArtistFollowed: (artistName: string) => boolean;
   goBack: () => void;
-  playTrack: (track: Track, newQueue?: Track[], contextAlbumId?: string) => void;
+  playTrack: (track: Track, newQueue?: Track[], contextAlbumId?: string, contextPlaylistId?: string) => void;
   playNext: (track: Track) => void;
   currentQueue: Track[];
   togglePlay: () => void;
@@ -803,82 +817,97 @@ const computeRankChangesFromSupabaseLogs = async (
 ): Promise<DailyChartTrack[]> => {
   if (!currentChart || currentChart.length === 0) return [];
 
-  const cycleEnd = publicationPoint;
   const cycleStart = new Date(publicationPoint.getTime() - 24 * 60 * 60 * 1000);
   const prevCycleStart = new Date(cycleStart.getTime() - 24 * 60 * 60 * 1000);
   const prevCycleEnd = cycleStart;
+  const prevCycleKey = prevCycleStart.toISOString();
 
-  let prevDailyPlaysMap: Record<string, number> = {};
+  const cachedPrevTop = StorageService.load<{ cycleKey: string; top25Ids: string[] } | null>('huevify_prev_top25_cache_v1', null);
+  let prevTop25Ids: string[] = [];
 
-  if (isSupabaseConfigured()) {
-    try {
-      const rangePlays = await SupabaseService.fetchDailyPlaysRange(
-        prevCycleStart.toISOString(),
-        prevCycleEnd.toISOString()
-      );
-      if (rangePlays) {
-        prevDailyPlaysMap = rangePlays;
+  if (cachedPrevTop && cachedPrevTop.cycleKey === prevCycleKey && Array.isArray(cachedPrevTop.top25Ids)) {
+    prevTop25Ids = cachedPrevTop.top25Ids;
+  } else {
+    let prevDailyPlaysMap: Record<string, number> = {};
+
+    if (isSupabaseConfigured()) {
+      try {
+        const rangePlays = await SupabaseService.fetchDailyPlaysRange(
+          prevCycleStart.toISOString(),
+          prevCycleEnd.toISOString()
+        );
+        if (rangePlays) {
+          prevDailyPlaysMap = rangePlays;
+        }
+      } catch (e) {
+        console.warn('Error fetching previous cycle plays from Supabase:', e);
       }
-    } catch (e) {
-      console.warn('Error fetching previous cycle plays from Supabase:', e);
+    }
+
+    // Fallback to local logs if Supabase was empty / not configured
+    if (Object.keys(prevDailyPlaysMap).length === 0) {
+      const localLogs = StorageService.load<Array<{ trackId: string; plays: number; timestamp: number }>>('huevify_play_logs', []);
+      const periodLogs = localLogs.filter(l => l.timestamp >= prevCycleStart.getTime() && l.timestamp < prevCycleEnd.getTime());
+      const userTrackLogs: Record<string, number[]> = {};
+      periodLogs.forEach(l => {
+        const tid = l.trackId;
+        if (!userTrackLogs[tid]) userTrackLogs[tid] = [];
+        userTrackLogs[tid].push(l.plays || 1);
+      });
+      Object.entries(userTrackLogs).forEach(([tid, playsList]) => {
+        const validPlays = playsList.slice(0, 20);
+        prevDailyPlaysMap[tid] = validPlays.reduce((sum, p) => sum + p, 0);
+      });
+    }
+
+    const currentIdByPreviousId = new Map<string, string>();
+    availableTracks.forEach(track => {
+      currentIdByPreviousId.set(track.id, track.id);
+      (track.legacyIds || []).forEach(id => currentIdByPreviousId.set(id, track.id));
+    });
+    const canonicalPreviousPlays: Record<string, number> = {};
+    Object.entries(prevDailyPlaysMap).forEach(([id, plays]) => {
+      const currentId = currentIdByPreviousId.get(id) || id;
+      canonicalPreviousPlays[currentId] = (canonicalPreviousPlays[currentId] || 0) + plays;
+    });
+
+    const savedPreviousChart = StorageService.load<DailyChartTrack[]>('huevify_previous_daily_chart', []);
+
+    // Build the previous cycle Top 25
+    const liveTracks = availableTracks.filter(t => !isTestTrack(t));
+
+    if (Object.keys(canonicalPreviousPlays).length > 0) {
+      const prevSorted = liveTracks
+        .map(t => ({
+          id: t.id,
+          dailyPlays: canonicalPreviousPlays[t.id] || 0,
+          plays: t.plays || 0,
+          title: t.title
+        }))
+        .filter(t => t.dailyPlays > 0)
+        .sort((a, b) => {
+          if (b.dailyPlays !== a.dailyPlays) return b.dailyPlays - a.dailyPlays;
+          if (b.plays !== a.plays) return b.plays - a.plays;
+          return a.title.localeCompare(b.title);
+        })
+        .slice(0, 25);
+
+      prevTop25Ids = prevSorted.map(t => t.id);
+    } else if (savedPreviousChart.length > 0) {
+      prevTop25Ids = Array.from(new Set(savedPreviousChart.map(t =>
+        currentIdByPreviousId.get(t.id) || t.id
+      )));
+    }
+
+    if (prevTop25Ids.length > 0 && availableTracks.length > 0) {
+      StorageService.save('huevify_prev_top25_cache_v1', {
+        cycleKey: prevCycleKey,
+        top25Ids: prevTop25Ids
+      });
     }
   }
 
-  // Fallback to local logs if Supabase was empty / not configured
-  if (Object.keys(prevDailyPlaysMap).length === 0) {
-    const localLogs = StorageService.load<Array<{ trackId: string; plays: number; timestamp: number }>>('huevify_play_logs', []);
-    const periodLogs = localLogs.filter(l => l.timestamp >= prevCycleStart.getTime() && l.timestamp < prevCycleEnd.getTime());
-    const userTrackLogs: Record<string, number[]> = {};
-    periodLogs.forEach(l => {
-      const tid = l.trackId;
-      if (!userTrackLogs[tid]) userTrackLogs[tid] = [];
-      userTrackLogs[tid].push(l.plays || 1);
-    });
-    Object.entries(userTrackLogs).forEach(([tid, playsList]) => {
-      const validPlays = playsList.slice(0, 20);
-      prevDailyPlaysMap[tid] = validPlays.reduce((sum, p) => sum + p, 0);
-    });
-  }
-
-  const currentIdByPreviousId = new Map<string, string>();
-  availableTracks.forEach(track => {
-    currentIdByPreviousId.set(track.id, track.id);
-    (track.legacyIds || []).forEach(id => currentIdByPreviousId.set(id, track.id));
-  });
-  const canonicalPreviousPlays: Record<string, number> = {};
-  Object.entries(prevDailyPlaysMap).forEach(([id, plays]) => {
-    const currentId = currentIdByPreviousId.get(id) || id;
-    canonicalPreviousPlays[currentId] = (canonicalPreviousPlays[currentId] || 0) + plays;
-  });
-
-  const savedPreviousChart = StorageService.load<DailyChartTrack[]>('huevify_previous_daily_chart', []);
-
-  // Build the previous cycle Top 25
-  const liveTracks = availableTracks.filter(t => !isTestTrack(t));
-  let prevTop25Ids: string[] = [];
-
-  if (Object.keys(canonicalPreviousPlays).length > 0) {
-    const prevSorted = liveTracks
-      .map(t => ({
-        id: t.id,
-        dailyPlays: canonicalPreviousPlays[t.id] || 0,
-        plays: t.plays || 0,
-        title: t.title
-      }))
-      .filter(t => t.dailyPlays > 0)
-      .sort((a, b) => {
-        if (b.dailyPlays !== a.dailyPlays) return b.dailyPlays - a.dailyPlays;
-        if (b.plays !== a.plays) return b.plays - a.plays;
-        return a.title.localeCompare(b.title);
-      })
-      .slice(0, 25);
-
-    prevTop25Ids = prevSorted.map(t => t.id);
-  } else if (savedPreviousChart.length > 0) {
-    prevTop25Ids = Array.from(new Set(savedPreviousChart.map(t =>
-      currentIdByPreviousId.get(t.id) || t.id
-    )));
-  }
+  StorageService.save('huevify_chart_ranks_computed_at', publicationPoint.toISOString());
 
   return currentChart.map((track, idx) => {
     const currentRank = idx + 1;
@@ -996,9 +1025,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPlaylists(previous => samePlaylistList(previous, nextPlaylists) ? previous : nextPlaylists);
   };
   const [recommendations, setRecommendations] = useState<Track[]>([]);
+  const [dailyMix, setDailyMix] = useState<Track[]>([]);
+  const [dailyDateKey, setDailyDateKey] = useState<string>(() => getLocalDateKey());
   const [listeningHistory, setListeningHistory] = useState<Array<{ trackId: string; timestamp: number }>>([]);
   const [listeningHistoryUserId, setListeningHistoryUserId] = useState<string | null>(null);
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
+  const [recentContexts, setRecentContexts] = useState<RecentContextItem[]>(() => {
+    const user = StorageService.load<User | null>('huevify_current_user', null);
+    return user ? StorageService.load<RecentContextItem[]>(`huevify_recent_contexts_${user.id}`, []) : [];
+  });
   const [likedAlbumIds, setLikedAlbumIds] = useState<string[]>(() => {
     const user = StorageService.load<User | null>('huevify_current_user', null);
     return user ? StorageService.load<string[]>(`huevify_liked_albums_${user.id}`, []) : [];
@@ -1230,7 +1265,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       do {
         playlistReloadQueued.current = false;
-        const freshPlaylists = await SupabaseService.fetchPlaylists();
+        const freshPlaylists = await SupabaseService.fetchPlaylists(currentUser?.id);
         if (freshPlaylists) {
           const normalizedPlaylists = migrateLegacyPlaylistTracks(freshPlaylists, tracksRef.current);
           const previousById = new Map(playlistsRef.current.map(playlist => [playlist.id, playlist]));
@@ -1267,12 +1302,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const storedLegacy = StorageService.load<string[]>('huevify_deleted_legacy', []);
       const storedPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
       const releaseCursor = StorageService.load<number>('huevify_release_catalog_cursor', 0);
+      const artistCursor = StorageService.load<number>('huevify_artist_catalog_cursor', 0);
 
       if (isSupabaseConfigured()) {
         try {
-          const [remoteCatalog, remoteArtists, remoteProfiles, remoteVerifications] = await Promise.all([
+          const [remoteCatalog, remoteArtistCatalog, remoteProfiles, remoteVerifications] = await Promise.all([
             SupabaseService.syncReleaseCatalog(storedRequests, releaseCursor, true).catch(() => null),
-            SupabaseService.fetchArtistAccounts().catch(() => null),
+            SupabaseService.syncArtistCatalog(storedArtists, artistCursor, true).catch(() => null),
             SupabaseService.fetchProfileEditRequests().catch(() => null),
             SupabaseService.fetchArtistVerificationRequests().catch(() => null)
           ]);
@@ -1285,9 +1321,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setReleaseRequests(storedRequests);
           }
 
-          if (remoteArtists) {
-            setArtistAccounts(remoteArtists);
-            StorageService.save('huevify_artist_accounts', remoteArtists);
+          if (remoteArtistCatalog) {
+            setArtistAccounts(remoteArtistCatalog.artists);
+            StorageService.save('huevify_artist_accounts', remoteArtistCatalog.artists);
+            StorageService.save('huevify_artist_catalog_cursor', remoteArtistCatalog.cursor);
           } else {
             setArtistAccounts(storedArtists);
           }
@@ -1411,38 +1448,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
   }, [currentUser]);
 
-  // --- Realtime Auto-Polling when Artist Hub is open ---
+  // --- Fallback Auto-Polling when Artist Hub is open (Realtime handles instant updates) ---
   useEffect(() => {
     if (!isArtistHubOpen) return;
 
     reloadArtistAndModerationData();
 
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       reloadArtistAndModerationData();
-    }, 60 * 1000);
+    }, 5 * 60 * 1000);
 
     return () => clearInterval(interval);
   }, [isArtistHubOpen]);
 
-  // --- Supabase Realtime Subscriptions for Moderation Tables ---
-  useEffect(() => {
-    if (!isSupabaseConfigured() || !supabase) return;
-
-    const channel = supabase
-      .channel('huevify_realtime_moderation')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests' }, () => {
-        reloadArtistAndModerationData();
-      })
-      .subscribe();
-
-    return () => {
-      supabase?.removeChannel(channel);
-    };
-  }, []);
-
   // --- Live Lyrics Sync from Supabase track_lyrics table ---
   useEffect(() => {
     if (!currentTrack || !isSupabaseConfigured()) return;
+    if (currentTrack.syncedLyrics && currentTrack.syncedLyrics.length > 0) return;
     let isCancelled = false;
 
     const syncLiveLyrics = async () => {
@@ -1484,28 +1507,65 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
   };
 
-  // --- Global Play Count Synchronization ---
+  // --- Global Play Count Incremental Synchronization (00:00, 00:15, 00:30, 00:45...) ---
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
-    // Periodic background sync of track plays every 60s
-    const interval = setInterval(async () => {
+    if (!isSupabaseConfigured() || !currentUser?.id) return;
+    let active = true;
+    let timeoutId: number | null = null;
+
+    const syncPlaysIfSlotStale = async () => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+      const currentSlot = getCurrentQuarterHourSlotMs();
+      const lastSync = StorageService.load<number>('huevify_sync_track_plays_at', 0);
+      if (lastSync >= currentSlot) return;
+
       try {
-        const remotePlays = await SupabaseService.fetchTrackPlays();
-        if (remotePlays) {
-          const stored = StorageService.load<Record<string, number>>('huevify_plays', {});
-          const merged = { ...stored, ...remotePlays };
-          StorageService.save('huevify_plays', merged);
+        const stored = StorageService.load<Record<string, number>>('huevify_plays', {});
+        const synced = await SupabaseService.syncTrackPlaysIncremental(stored);
+        if (!active || !synced) return;
+        StorageService.save('huevify_sync_track_plays_at', Date.now());
+        if (synced.changed) {
+          StorageService.save('huevify_plays', synced.plays);
           setTracks(prev => prev.map(t => ({
             ...t,
-          plays: getPlaysForTrack(t, merged)
+            plays: getPlaysForTrack(t, synced.plays)
           })));
         }
       } catch (e) {
         console.warn("Background track plays sync error:", e);
       }
-    }, 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, []); 
+    };
+
+    const scheduleNextSlot = () => {
+      if (!active) return;
+      const delay = Math.max(1000, getNextQuarterHourSlotMs() - Date.now() + 250);
+      timeoutId = window.setTimeout(async () => {
+        await syncPlaysIfSlotStale();
+        scheduleNextSlot();
+      }, delay);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncPlaysIfSlotStale();
+      }
+    };
+
+    scheduleNextSlot();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      active = false;
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, [currentUser?.id]); 
 
   // --- Logic to Refresh Library (Merge Static + Dynamic Data) ---
   const refreshLibrary = (requests: ReleaseRequest[], storedPlays?: Record<string, number>) => {
@@ -1955,10 +2015,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
   };
 
-  // --- Initialization & User Switching ---
+  const cloudSyncedUserRef = useRef<string | null>(null);
+  const [isLocalReady, setIsLocalReady] = useState(false);
+
+  // --- Local Cache Initialization (Zero Network Blocking) ---
   useEffect(() => {
     let isMounted = true;
-    const initApp = async () => {
+    const initLocal = async () => {
       try {
         await StorageService.init();
         if (!isMounted) return;
@@ -1968,18 +2031,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const sessionUser = storedSessionUser ? { ...storedSessionUser, password: '' } : null;
         if (sessionUser) setCurrentUser(sessionUser);
         if (storedSessionUser?.password) StorageService.save('huevify_current_user', sessionUser);
-        
-        // 2. Load Global Data
+
+        // 2. Load Cached Global Data
         const savedArtistAccounts = StorageService.load<ArtistAccount[]>('huevify_artist_accounts', [])
           .filter(a => !isTestArtist(a))
           .map(account => ({ ...account, password: '' }));
         setArtistAccounts(savedArtistAccounts);
         StorageService.save('huevify_artist_accounts', savedArtistAccounts);
-        
+
         const loadedReleaseRequests = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []).filter(r => !isTestAlbum(r));
         const savedReleaseRequests = Array.isArray(loadedReleaseRequests) ? loadedReleaseRequests : [];
         setReleaseRequests(savedReleaseRequests);
-        
+
         const savedProfileRequests = StorageService.load<ProfileEditRequest[]>('huevify_profile_requests', []).filter(pr => {
           const name = (pr.artistName || '').trim().toLowerCase();
           return !['the algorithms', 'binary beats', 'null pointer', 'stack overflow'].includes(name);
@@ -2011,274 +2074,312 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (sessionMod) setCurrentModerator(sessionMod);
         if (storedSessionMod?.password) StorageService.save('huevify_current_moderator', sessionMod);
 
-        // Initial Lib Refresh
+        // Initial Lib Refresh from IndexedDB/localStorage cache
         refreshLibrary(savedReleaseRequests);
 
         // Load Local Playlists
         const savedPlaylists = StorageService.load<Playlist[]>('huevify_playlists', []);
-        const initialPlaylists = ensureUserLikedPlaylist(savedPlaylists);
+        const initialPlaylists = ensureUserLikedPlaylist(savedPlaylists, sessionUser);
         setPlaylists(initialPlaylists);
         StorageService.save('huevify_playlists', initialPlaylists);
-
-        // Supabase Cloud Sync
-        if (isSupabaseConfigured()) {
-          try {
-            const releaseCursor = StorageService.load<number>('huevify_release_catalog_cursor', 0);
-            const isFresh = (key: string, ttlMs: number) =>
-              Date.now() - StorageService.load<number>(`huevify_sync_${key}_at`, 0) < ttlMs;
-            const syncTtl = 5 * 60 * 1000;
-            const freshArtists = isFresh('artists', syncTtl);
-            const freshPlaylists = isFresh('playlists', 2 * syncTtl);
-            const freshModerator = isFresh('moderator', 60 * syncTtl);
-            const freshTrackPlays = isFresh('track_plays', syncTtl);
-            const freshDailyChart = isFresh('daily_chart', syncTtl);
-            const freshProfileRequests = isFresh('profile_requests', 30 * 1000);
-            const freshVerifications = isFresh('verifications', 30 * 1000);
-            const localDailyChart = StorageService.load<DailyChartTrack[]>('huevify_daily_chart', []);
-            const [remoteCatalog, remoteArtists, remotePlaylists, remoteMod, remoteTrackPlays, remoteDailyChart, remoteProfileRequests, remoteVerifications] = await Promise.all([
-              SupabaseService.syncReleaseCatalog(savedReleaseRequests, releaseCursor),
-              freshArtists ? Promise.resolve(savedArtistAccounts) : SupabaseService.fetchArtistAccounts(),
-              freshPlaylists ? Promise.resolve(initialPlaylists) : SupabaseService.fetchPlaylists(),
-              freshModerator ? Promise.resolve(mod) : SupabaseService.fetchModeratorAccount(),
-              freshTrackPlays ? Promise.resolve(StorageService.load<Record<string, number>>('huevify_plays', {})) : SupabaseService.fetchTrackPlays(),
-              freshDailyChart && localDailyChart.length > 0
-                ? Promise.resolve({
-                    chart: localDailyChart,
-                    snapshot: StorageService.load<Record<string, number>>('huevify_chart_snapshot', {}),
-                    lastUpdate: StorageService.load<string | null>('huevify_last_chart_update', null)
-                  })
-                : SupabaseService.fetchDailyChart(),
-              freshProfileRequests ? Promise.resolve(savedProfileRequests) : SupabaseService.fetchProfileEditRequests(),
-              freshVerifications
-                ? Promise.resolve(StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []))
-                : SupabaseService.fetchArtistVerificationRequests()
-            ]);
-
-            // Sync track plays across all devices
-            const localPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
-            const mergedPlays: Record<string, number> = { ...localPlays };
-            if (remoteTrackPlays) {
-              Object.entries(remoteTrackPlays).forEach(([tid, count]) => {
-                mergedPlays[tid] = Math.max(mergedPlays[tid] || 0, count);
-              });
-              StorageService.save('huevify_plays', mergedPlays);
-              if (!freshTrackPlays) StorageService.save('huevify_sync_track_plays_at', Date.now());
-            }
-
-            if (remoteDailyChart && Array.isArray(remoteDailyChart.chart) && remoteDailyChart.chart.length > 0) {
-              if (remoteDailyChart.snapshot) {
-                StorageService.save('huevify_chart_snapshot', remoteDailyChart.snapshot);
-              }
-              if (remoteDailyChart.lastUpdate) {
-                StorageService.save('huevify_last_chart_update', remoteDailyChart.lastUpdate);
-              }
-              StorageService.save('huevify_daily_chart', remoteDailyChart.chart);
-              if (!freshDailyChart) StorageService.save('huevify_sync_daily_chart_at', Date.now());
-              setDailyChart(remoteDailyChart.chart);
-              const latestPt = getLatestPublicationPoint();
-              computeRankChangesFromSupabaseLogs(remoteDailyChart.chart, latestPt, tracksRef.current).then(enriched => {
-                StorageService.save('huevify_daily_chart', enriched);
-                setDailyChart(enriched);
-              });
-            }
-
-            if (remoteCatalog !== null) {
-              const filtered = remoteCatalog.releases.filter(r => !isTestAlbum(r));
-              setReleaseRequests(filtered);
-              StorageService.save('huevify_release_requests', filtered);
-              StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
-              refreshLibrary(filtered, mergedPlays);
-            } else {
-              refreshLibrary(savedReleaseRequests, mergedPlays);
-            }
-
-            if (remoteArtists !== null) {
-              const filtered = remoteArtists.filter(a => !isTestArtist(a));
-              setArtistAccounts(filtered);
-              StorageService.save('huevify_artist_accounts', filtered);
-              if (!freshArtists) StorageService.save('huevify_sync_artists_at', Date.now());
-            }
-            if (remoteProfileRequests !== null) {
-              const localReqs = StorageService.load<ProfileEditRequest[]>('huevify_profile_requests', []);
-              const reqsMap = new Map<string, ProfileEditRequest>();
-              localReqs.forEach(r => reqsMap.set(r.id, r));
-              remoteProfileRequests.forEach(r => reqsMap.set(r.id, r));
-              const merged = Array.from(reqsMap.values());
-              setProfileEditRequests(merged);
-              StorageService.save('huevify_profile_requests', merged);
-              if (!freshProfileRequests) StorageService.save('huevify_sync_profile_requests_at', Date.now());
-            }
-            if (remoteVerifications !== null) {
-              const localVrs = StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []);
-              const vrsMap = new Map<string, ArtistVerificationRequest>();
-              localVrs.forEach(r => vrsMap.set(r.id, r));
-              remoteVerifications.forEach(r => vrsMap.set(r.id, r));
-              const merged = Array.from(vrsMap.values());
-              setVerificationRequests(merged);
-              StorageService.save('huevify_verification_requests', merged);
-              if (!freshVerifications) StorageService.save('huevify_sync_verifications_at', Date.now());
-            }
-            if (remotePlaylists !== null) {
-              const localPls = StorageService.load<Playlist[]>('huevify_playlists', initialPlaylists);
-              const plsMap = new Map<string, Playlist>();
-              localPls.forEach(p => plsMap.set(p.id, p));
-              remotePlaylists.forEach(p => {
-                const existing = plsMap.get(p.id);
-                if (existing) {
-                  const mergedTracks = Array.from(new Set([...(existing.tracks || []), ...(p.tracks || [])]));
-                  plsMap.set(p.id, { ...p, tracks: mergedTracks });
-                } else {
-                  plsMap.set(p.id, p);
-                }
-              });
-              const activeUser = sessionUser || currentUser;
-              const mergedPls = ensureUserLikedPlaylist(
-                Array.from(plsMap.values()).sort(comparePlaylistsById),
-                activeUser
-              );
-              setPlaylists(mergedPls);
-              StorageService.save('huevify_playlists', mergedPls);
-              if (!freshPlaylists) StorageService.save('huevify_sync_playlists_at', Date.now());
-            }
-            if (remoteMod) {
-              setHasModerator(true);
-              StorageService.save('huevify_moderator', { ...remoteMod, password: '' });
-              if (!freshModerator) StorageService.save('huevify_sync_moderator_at', Date.now());
-            } else {
-              const localMod = StorageService.load<ModeratorAccount | null>('huevify_moderator', null);
-              if (localMod) {
-                // If local exists but not in DB, sync local to Supabase
-                SupabaseService.saveModeratorAccount(localMod).catch(e => console.warn('Sync mod to Supabase error:', e));
-              }
-            }
-            setIsSupabaseConnected(true);
-            SupabaseService.processPendingMediaDeletions().then(result => {
-              if (result.failed.length > 0) {
-                console.warn('Pending media deletion retries remain:', result.failed);
-              }
-            }).catch(error => console.warn('Pending media deletion retry failed:', error));
-          } catch (supaErr) {
-            console.warn("Supabase initial sync error:", supaErr);
-          }
-        }
 
         const initialVolume = StorageService.load<number>('huevify_volume', 1);
         audioRefA.current.volume = toAudioVolume(initialVolume);
         audioRefB.current.volume = toAudioVolume(initialVolume);
       } catch (e) {
-        console.error("Initialization failed", e);
+        console.error("Local initialization failed", e);
       } finally {
         if (isMounted) {
+          setIsLocalReady(true);
           setIsInitialized(true);
         }
       }
     };
 
-    initApp();
+    initLocal();
 
     return () => {
       isMounted = false;
     };
   }, []);
 
-  // --- Realtime Supabase Subscription ---
+  // --- Supabase Cloud Sync (Authenticated Sessions Only, Incremental & Cached) ---
   useEffect(() => {
+    if (!isLocalReady) return;
+    if (!currentUser?.id) {
+      cloudSyncedUserRef.current = null;
+      return;
+    }
     if (!isSupabaseConfigured()) return;
-    const unsubscribe = SupabaseService.subscribeToChanges(async (table) => {
-      if (table === 'releases') {
-        const cached = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []);
-        const cursor = StorageService.load<number>('huevify_release_catalog_cursor', 0);
-        const catalog = await SupabaseService.syncReleaseCatalog(cached, cursor, true);
-        if (catalog) {
-          const filtered = catalog.releases.filter(r => !isTestAlbum(r));
-          setReleaseRequests(filtered);
-          StorageService.save('huevify_release_requests', filtered);
-          StorageService.save('huevify_release_catalog_cursor', catalog.cursor);
-          refreshLibrary(filtered);
-        }
-      } else if (table === 'artist_accounts') {
-        const freshArtists = await SupabaseService.fetchArtistAccounts();
-        if (freshArtists) {
-          const filtered = freshArtists.filter(a => !isTestArtist(a)).map(account => ({ ...account, password: '' }));
-          setArtistAccounts(filtered);
-          StorageService.save('huevify_artist_accounts', filtered);
-          setCurrentArtist(prev => {
-            if (!prev) return null;
-            const updated = filtered.find(a => a.id === prev.id || a.username.trim().toLowerCase() === prev.username.trim().toLowerCase());
-            if (updated) {
-              StorageService.save('huevify_current_artist', updated);
-              return updated;
-            }
-            return prev;
+    if (cloudSyncedUserRef.current === currentUser.id) return;
+
+    cloudSyncedUserRef.current = currentUser.id;
+    let isMounted = true;
+    const activeUserId = currentUser.id;
+
+    const syncCloud = async () => {
+      try {
+        const releaseCursor = StorageService.load<number>('huevify_release_catalog_cursor', 0);
+        const artistCursor = StorageService.load<number>('huevify_artist_catalog_cursor', 0);
+        const playlistCursorKey = `huevify_playlist_catalog_cursor_${activeUserId}`;
+        const playlistCursor = StorageService.load<number>(playlistCursorKey, 0);
+
+        const isFresh = (key: string, ttlMs: number) =>
+          Date.now() - StorageService.load<number>(`huevify_sync_${key}_at`, 0) < ttlMs;
+
+        const savedReleaseRequests = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []).filter(r => !isTestAlbum(r));
+        const savedArtistAccounts = StorageService.load<ArtistAccount[]>('huevify_artist_accounts', []).filter(a => !isTestArtist(a));
+        const initialPlaylists = ensureUserLikedPlaylist(StorageService.load<Playlist[]>('huevify_playlists', []), currentUser);
+        const localPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
+        const localDailyChart = StorageService.load<DailyChartTrack[]>('huevify_daily_chart', []);
+
+        const currentQuarterSlot = getCurrentQuarterHourSlotMs();
+        const freshModerator = isFresh('moderator_exists', 6 * 60 * 60 * 1000);
+        const freshTrackPlays =
+          Object.keys(localPlays).length > 0 &&
+          StorageService.load<number>('huevify_sync_track_plays_at', 0) >= currentQuarterSlot;
+        const freshDailyChart = localDailyChart.length > 0 && isFresh('daily_chart', 15 * 60 * 1000);
+
+        const sessionArtist = StorageService.load<ArtistAccount | null>('huevify_current_artist', null);
+        const sessionMod = StorageService.load<ModeratorAccount | null>('huevify_current_moderator', null);
+        const needsModerationSync = Boolean(sessionArtist || sessionMod || currentArtist || currentModerator || isArtistHubOpen);
+        const freshProfileRequests = !needsModerationSync || isFresh('profile_requests', 5 * 60 * 1000);
+        const freshVerifications = !needsModerationSync || isFresh('verifications', 5 * 60 * 1000);
+
+        const [
+          remoteCatalog,
+          remoteArtistCatalog,
+          remotePlaylistCatalog,
+          remoteModExists,
+          remotePlaysSync,
+          remoteDailyChart,
+          remoteProfileRequests,
+          remoteVerifications
+        ] = await Promise.all([
+          SupabaseService.syncReleaseCatalog(savedReleaseRequests, releaseCursor),
+          SupabaseService.syncArtistCatalog(savedArtistAccounts, artistCursor),
+          SupabaseService.syncPlaylistCatalog(initialPlaylists, playlistCursor, activeUserId),
+          freshModerator ? Promise.resolve(null) : SupabaseService.checkModeratorExists(),
+          freshTrackPlays ? Promise.resolve(null) : SupabaseService.syncTrackPlaysIncremental(localPlays),
+          freshDailyChart
+            ? Promise.resolve({
+                chart: localDailyChart,
+                snapshot: StorageService.load<Record<string, number>>('huevify_chart_snapshot', {}),
+                lastUpdate: StorageService.load<string | null>('huevify_last_chart_update', null)
+              })
+            : SupabaseService.fetchDailyChart(),
+          freshProfileRequests ? Promise.resolve(null) : SupabaseService.fetchProfileEditRequests(),
+          freshVerifications ? Promise.resolve(null) : SupabaseService.fetchArtistVerificationRequests()
+        ]);
+
+        if (!isMounted) return;
+
+        // Sync track plays incrementally
+        const mergedPlays: Record<string, number> = { ...localPlays };
+        if (remotePlaysSync) {
+          Object.entries(remotePlaysSync.plays).forEach(([tid, count]) => {
+            mergedPlays[tid] = Math.max(mergedPlays[tid] || 0, count);
           });
-        }
-      } else if (table === 'track_plays') {
-        const freshPlays = await SupabaseService.fetchTrackPlays();
-        if (freshPlays) {
-          const stored = StorageService.load<Record<string, number>>('huevify_plays', {});
-          const merged = { ...stored, ...freshPlays };
-          StorageService.save('huevify_plays', merged);
-          setTracks(prev => prev.map(t => ({
-            ...t,
-            plays: getPlaysForTrack(t, merged)
-          })));
-        }
-      } else if (table === 'playlists') {
-        await reloadPlaylistsFromSupabase();
-      } else if (table === 'users') {
-        const freshUsers = await SupabaseService.fetchUsers();
-        if (freshUsers) {
-          const localUsers = StorageService.load<User[]>('huevify_users', []);
-          const mergedMap = new Map<string, User>();
-          localUsers.forEach(u => mergedMap.set(u.id, { ...u, password: '' }));
-          freshUsers.forEach(u => mergedMap.set(u.id, { ...u, password: '' }));
-          const merged = Array.from(mergedMap.values());
-          StorageService.save('huevify_users', merged);
-        }
-      } else if (table === 'moderator_accounts') {
-        const freshMod = await SupabaseService.fetchModeratorAccount();
-        if (freshMod) {
-          setHasModerator(true);
-          StorageService.save('huevify_moderator', { ...freshMod, password: '' });
-        } else {
-          setHasModerator(false);
-          StorageService.save('huevify_moderator', null);
-        }
-      } else if (table === 'track_plays' || table === 'track_play_logs') {
-        const freshPlays = await SupabaseService.fetchTrackPlays();
-        if (freshPlays) {
-          const localPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
-          const mergedPlays = { ...localPlays, ...freshPlays };
           StorageService.save('huevify_plays', mergedPlays);
-          setTracks(prev => prev.map(t => ({ ...t, plays: getPlaysForTrack(t, mergedPlays) })));
+          StorageService.save('huevify_sync_track_plays_at', Date.now());
         }
-      } else if (table === 'daily_chart') {
-        const freshChartData = await SupabaseService.fetchDailyChart();
-        if (freshChartData && freshChartData.chart && freshChartData.chart.length > 0) {
-          setDailyChart(freshChartData.chart);
-          StorageService.save('huevify_daily_chart', freshChartData.chart);
+
+        if (remoteDailyChart && Array.isArray(remoteDailyChart.chart) && remoteDailyChart.chart.length > 0) {
+          if (remoteDailyChart.snapshot) {
+            StorageService.save('huevify_chart_snapshot', remoteDailyChart.snapshot);
+          }
+          if (remoteDailyChart.lastUpdate) {
+            StorageService.save('huevify_last_chart_update', remoteDailyChart.lastUpdate);
+          }
+          StorageService.save('huevify_daily_chart', remoteDailyChart.chart);
+          if (!freshDailyChart) StorageService.save('huevify_sync_daily_chart_at', Date.now());
+          setDailyChart(remoteDailyChart.chart);
+
           const latestPt = getLatestPublicationPoint();
-          computeRankChangesFromSupabaseLogs(freshChartData.chart, latestPt, tracksRef.current).then(enriched => {
-            setDailyChart(enriched);
-            StorageService.save('huevify_daily_chart', enriched);
-          });
-          if (freshChartData.lastUpdate) {
-            StorageService.save('huevify_last_chart_update', freshChartData.lastUpdate);
+          const ranksComputedAt = StorageService.load<string>('huevify_chart_ranks_computed_at', '');
+          const hasAllRanks = remoteDailyChart.chart.every(t => t.rankChange !== undefined);
+          if ((!hasAllRanks || ranksComputedAt !== latestPt.toISOString()) && tracksRef.current.length > 0) {
+            computeRankChangesFromSupabaseLogs(remoteDailyChart.chart, latestPt, tracksRef.current).then(enriched => {
+              if (!isMounted) return;
+              StorageService.save('huevify_daily_chart', enriched);
+              setDailyChart(enriched);
+            });
           }
         }
-      } else if (table === 'artist_verification_requests') {
-        const freshVrs = await SupabaseService.fetchArtistVerificationRequests();
-        if (freshVrs) {
-          setVerificationRequests(freshVrs);
-          StorageService.save('huevify_verification_requests', freshVrs);
+
+        if (remoteCatalog !== null && remoteCatalog.changed) {
+          const filtered = remoteCatalog.releases.filter(r => !isTestAlbum(r));
+          setReleaseRequests(filtered);
+          StorageService.save('huevify_release_requests', filtered);
+          StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
+          refreshLibrary(filtered, mergedPlays);
+        } else if (remotePlaysSync?.changed) {
+          refreshLibrary(savedReleaseRequests, mergedPlays);
         }
+
+        if (remoteArtistCatalog !== null && remoteArtistCatalog.changed) {
+          const filtered = remoteArtistCatalog.artists.filter(a => !isTestArtist(a));
+          setArtistAccounts(filtered);
+          StorageService.save('huevify_artist_accounts', filtered);
+          StorageService.save('huevify_artist_catalog_cursor', remoteArtistCatalog.cursor);
+        }
+
+        if (remoteProfileRequests !== null) {
+          const localReqs = StorageService.load<ProfileEditRequest[]>('huevify_profile_requests', []);
+          const reqsMap = new Map<string, ProfileEditRequest>();
+          localReqs.forEach(r => reqsMap.set(r.id, r));
+          remoteProfileRequests.forEach(r => reqsMap.set(r.id, r));
+          const merged = Array.from(reqsMap.values());
+          setProfileEditRequests(merged);
+          StorageService.save('huevify_profile_requests', merged);
+          StorageService.save('huevify_sync_profile_requests_at', Date.now());
+        }
+
+        if (remoteVerifications !== null) {
+          const localVrs = StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []);
+          const vrsMap = new Map<string, ArtistVerificationRequest>();
+          localVrs.forEach(r => vrsMap.set(r.id, r));
+          remoteVerifications.forEach(r => vrsMap.set(r.id, r));
+          const merged = Array.from(vrsMap.values());
+          setVerificationRequests(merged);
+          StorageService.save('huevify_verification_requests', merged);
+          StorageService.save('huevify_sync_verifications_at', Date.now());
+        }
+
+        if (remotePlaylistCatalog !== null && remotePlaylistCatalog.changed) {
+          const localPls = StorageService.load<Playlist[]>('huevify_playlists', initialPlaylists);
+          const plsMap = new Map<string, Playlist>();
+          localPls.forEach(p => plsMap.set(p.id, p));
+          remotePlaylistCatalog.playlists.forEach(p => {
+            const existing = plsMap.get(p.id);
+            if (existing) {
+              const mergedTracks = Array.from(new Set([...(existing.tracks || []), ...(p.tracks || [])]));
+              plsMap.set(p.id, { ...p, tracks: mergedTracks });
+            } else {
+              plsMap.set(p.id, p);
+            }
+          });
+          const mergedPls = ensureUserLikedPlaylist(
+            Array.from(plsMap.values()).sort(comparePlaylistsById),
+            currentUser
+          );
+          setPlaylists(mergedPls);
+          StorageService.save('huevify_playlists', mergedPls);
+          StorageService.save(playlistCursorKey, remotePlaylistCatalog.cursor);
+        }
+
+        if (remoteModExists !== null) {
+          setHasModerator(remoteModExists);
+          StorageService.save('huevify_sync_moderator_exists_at', Date.now());
+          if (!remoteModExists) {
+            const localMod = StorageService.load<ModeratorAccount | null>('huevify_moderator', null);
+            if (localMod) {
+              SupabaseService.saveModeratorAccount(localMod).catch(e => console.warn('Sync mod to Supabase error:', e));
+            }
+          }
+        }
+
+        setIsSupabaseConnected(true);
+
+        if ((sessionArtist || sessionMod || currentArtist || currentModerator) && !isFresh('media_cleanup', 60 * 60 * 1000)) {
+          StorageService.save('huevify_sync_media_cleanup_at', Date.now());
+          SupabaseService.processPendingMediaDeletions().then(result => {
+            if (result.failed.length > 0) {
+              console.warn('Pending media deletion retries remain:', result.failed);
+            }
+          }).catch(error => console.warn('Pending media deletion retry failed:', error));
+        }
+      } catch (supaErr) {
+        console.warn("Supabase initial sync error:", supaErr);
       }
-    });
+    };
+
+    syncCloud();
 
     return () => {
+      isMounted = false;
+    };
+  }, [isLocalReady, currentUser?.id]);
+
+  // --- Scoped Realtime Subscription (Active ONLY in ArtistHub for Artists/Moderators) ---
+  useEffect(() => {
+    const isMod = Boolean(currentModerator);
+    const artistId = currentArtist?.id;
+    if (!isSupabaseConfigured() || !isArtistHubOpen || (!isMod && !artistId)) return;
+
+    const pendingTables = new Set<string>();
+    let debounceTimer: number | null = null;
+
+    const flushTables = async () => {
+      const tables = Array.from(pendingTables);
+      pendingTables.clear();
+
+      for (const table of tables) {
+        if (table === 'releases') {
+          const cached = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []);
+          const cursor = StorageService.load<number>('huevify_release_catalog_cursor', 0);
+          const catalog = await SupabaseService.syncReleaseCatalog(cached, cursor, true);
+          if (catalog) {
+            const filtered = catalog.releases.filter(r => !isTestAlbum(r));
+            setReleaseRequests(filtered);
+            StorageService.save('huevify_release_requests', filtered);
+            StorageService.save('huevify_release_catalog_cursor', catalog.cursor);
+            refreshLibrary(filtered);
+          }
+        } else if (table === 'artist_accounts') {
+          const cachedArtists = StorageService.load<ArtistAccount[]>('huevify_artist_accounts', []);
+          const artistCursor = StorageService.load<number>('huevify_artist_catalog_cursor', 0);
+          const artistCatalog = await SupabaseService.syncArtistCatalog(cachedArtists, artistCursor, true);
+          if (artistCatalog) {
+            const filtered = artistCatalog.artists.filter(a => !isTestArtist(a)).map(account => ({ ...account, password: '' }));
+            setArtistAccounts(filtered);
+            StorageService.save('huevify_artist_accounts', filtered);
+            StorageService.save('huevify_artist_catalog_cursor', artistCatalog.cursor);
+            setCurrentArtist(prev => {
+              if (!prev) return null;
+              const updated = filtered.find(a => a.id === prev.id || a.username.trim().toLowerCase() === prev.username.trim().toLowerCase());
+              if (updated) {
+                StorageService.save('huevify_current_artist', updated);
+                return updated;
+              }
+              return prev;
+            });
+          }
+        } else if (table === 'profile_edit_requests') {
+          const freshProfiles = await SupabaseService.fetchProfileEditRequests();
+          if (freshProfiles) {
+            setProfileEditRequests(freshProfiles);
+            StorageService.save('huevify_profile_requests', freshProfiles);
+            StorageService.save('huevify_sync_profile_requests_at', Date.now());
+          }
+        } else if (table === 'artist_verification_requests') {
+          const freshVrs = await SupabaseService.fetchArtistVerificationRequests();
+          if (freshVrs) {
+            setVerificationRequests(freshVrs);
+            StorageService.save('huevify_verification_requests', freshVrs);
+            StorageService.save('huevify_sync_verifications_at', Date.now());
+          }
+        }
+      }
+    };
+
+    const unsubscribe = SupabaseService.subscribeToHubChanges(
+      { isModerator: isMod, artistId },
+      (table) => {
+        pendingTables.add(table);
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(() => {
+          debounceTimer = null;
+          flushTables().catch(err => console.warn('Hub realtime flush error:', err));
+        }, 1500);
+      }
+    );
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
       if (unsubscribe) unsubscribe();
     };
-  }, []);
+  }, [isArtistHubOpen, currentArtist?.id, currentModerator?.username]);
 
   // --- Load User-Specific Data when currentUser changes ---
   useEffect(() => {
@@ -2313,6 +2414,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               const hydratedRecent = userRecent.map(r => tracks.find(t => t.id === r.id) || r).filter(t => !isTestTrack(t));
               setRecentlyPlayed(hydratedRecent);
 
+              const storedRecentContexts = StorageService.load<RecentContextItem[]>(`huevify_recent_contexts_${currentUser.id}`, []);
+              setRecentContexts(Array.isArray(storedRecentContexts) ? storedRecentContexts : []);
+
               // Load Followed/Liked per user (Already separated by key)
               const storedLikedAlbums = StorageService.load<string[]>(`huevify_liked_albums_${currentUser.id}`, []).filter(aid => !isTestAlbum({ id: aid }));
               setLikedAlbumIds(storedLikedAlbums);
@@ -2327,6 +2431,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
           // Reset if no user
           setRecentlyPlayed([]);
+          setRecentContexts([]);
           setLikedAlbumIds([]);
           setFollowedArtists([]);
       }
@@ -2335,10 +2440,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!currentUser || !isSupabaseConfigured()) return;
     const userId = currentUser.id;
+    const lastPrefsSync = StorageService.load<number>(`huevify_sync_prefs_${userId}_at`, 0);
+    if (Date.now() - lastPrefsSync < 10 * 60 * 1000) return;
+
     let active = true;
 
     SupabaseService.fetchUserPreferences(userId).then(prefs => {
-      if (!prefs || !active) return;
+      if (!active) return;
+      StorageService.save(`huevify_sync_prefs_${userId}_at`, Date.now());
+      if (!prefs) return;
       if (prefs.likedAlbumIds?.length) {
         setLikedAlbumIds(prev => {
           const merged = Array.from(new Set([...prev, ...prefs.likedAlbumIds]));
@@ -3530,17 +3640,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // --- Daily Top 25 Chart Lifecycle & Automatic 21:00 UTC+3 Scheduler ---
   useEffect(() => {
-    if (tracks.length === 0) return;
+    if (tracks.length === 0 || !currentUser?.id) return;
 
     const checkAndInitializeChart = async () => {
       const latestPt = getLatestPublicationPoint();
+      const latestISO = latestPt.toISOString();
       const savedLastUpdate = StorageService.load<string | null>('huevify_last_chart_update', null);
       const savedChart = StorageService.load<DailyChartTrack[]>('huevify_daily_chart', []);
+      const ranksComputedAt = StorageService.load<string>('huevify_chart_ranks_computed_at', '');
       const hasLegacyTrackIds = tracksRef.current.some(track => (track.legacyIds || []).length > 0);
 
-      // 1. If local storage already has valid, full static chart for latestPt, keep it!
-      if (!hasLegacyTrackIds && savedLastUpdate && savedLastUpdate === latestPt.toISOString() && savedChart.length > 0) {
+      // 1. If local storage already has valid, full static chart for latestPt, keep it without network calls!
+      if (!hasLegacyTrackIds && savedLastUpdate && savedLastUpdate === latestISO && savedChart.length > 0) {
+        const hasAllRanks = savedChart.every(t => t.rankChange !== undefined);
+        if (hasAllRanks || ranksComputedAt === latestISO) {
+          setDailyChart(savedChart);
+          return;
+        }
         const enriched = await computeRankChangesFromSupabaseLogs(savedChart, latestPt, tracksRef.current);
+        StorageService.save('huevify_daily_chart', enriched);
         setDailyChart(enriched);
         return;
       }
@@ -3548,15 +3666,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // 2. Check Supabase! If Supabase has published chart for latestPt, adopt it directly!
       if (isSupabaseConfigured()) {
         const remoteData = await SupabaseService.fetchDailyChart();
-        if (remoteData && remoteData.lastUpdate === latestPt.toISOString() && Array.isArray(remoteData.chart) && remoteData.chart.length > 0) {
+        if (remoteData && remoteData.lastUpdate === latestISO && Array.isArray(remoteData.chart) && remoteData.chart.length > 0) {
           if (hasLegacyTrackIds) {
             await computeAndPublishDailyChart(latestPt);
+            return;
+          }
+          const hasAllRanks = remoteData.chart.every(t => t.rankChange !== undefined);
+          if (hasAllRanks) {
+            setDailyChart(remoteData.chart);
+            StorageService.save('huevify_daily_chart', remoteData.chart);
+            StorageService.save('huevify_last_chart_update', remoteData.lastUpdate);
+            StorageService.save('huevify_chart_ranks_computed_at', latestISO);
+            StorageService.save('huevify_sync_daily_chart_at', Date.now());
             return;
           }
           const enriched = await computeRankChangesFromSupabaseLogs(remoteData.chart, latestPt, tracksRef.current);
           setDailyChart(enriched);
           StorageService.save('huevify_daily_chart', enriched);
           StorageService.save('huevify_last_chart_update', remoteData.lastUpdate);
+          StorageService.save('huevify_sync_daily_chart_at', Date.now());
           return;
         }
       }
@@ -3584,8 +3712,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     scheduleNextDailyUpdate();
 
-    // Periodic check every 30 seconds (handles system clock jumps, wakeup from sleep, idle tabs)
+    // Periodic check every 5 minutes (handles system clock jumps, wakeup from sleep, idle tabs)
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const latestPt = getLatestPublicationPoint();
       const savedLastUpdate = StorageService.load<string | null>('huevify_last_chart_update', null);
       if (!savedLastUpdate || new Date(savedLastUpdate).getTime() < latestPt.getTime()) {
@@ -3595,6 +3724,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             setDailyChart(remoteData.chart);
             StorageService.save('huevify_daily_chart', remoteData.chart);
             StorageService.save('huevify_last_chart_update', remoteData.lastUpdate);
+            StorageService.save('huevify_sync_daily_chart_at', Date.now());
             return;
           }
         }
@@ -3608,7 +3738,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (timeoutId) clearTimeout(timeoutId);
       clearInterval(interval);
     };
-  }, [tracks.length > 0]);
+  }, [tracks.length > 0, currentUser?.id]);
 
   // Keep track metadata (titles, covers) in sync in the daily chart if tracks list changes,
   // without altering the frozen dailyPlays values or rankings
@@ -3935,6 +4065,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let active = true;
     const userId = currentUser.id;
     const cacheKey = `huevify_listening_history_${userId}`;
+    const historySyncKey = `huevify_sync_history_${userId}_at`;
     const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
     const normalizeHistory = (entries: Array<{ trackId: string; timestamp: number }>) => {
       const uniqueEntries = new Map<string, { trackId: string; timestamp: number }>();
@@ -3957,7 +4088,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setListeningHistory(initialHistory);
     StorageService.save(cacheKey, initialHistory);
 
-    if (isSupabaseConfigured()) {
+    const lastHistorySync = StorageService.load<number>(historySyncKey, 0);
+    const isHistoryFresh = cachedHistory.length > 0 && Date.now() - lastHistorySync < 15 * 60 * 1000;
+
+    if (isSupabaseConfigured() && !isHistoryFresh) {
       const sinceISO = new Date(cutoff).toISOString();
       SupabaseService.fetchUserListeningHistory(`user_${userId}`, sinceISO).then(remoteHistory => {
         if (!active || !remoteHistory) return;
@@ -3970,6 +4104,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setListeningHistoryUserId(userId);
         setListeningHistory(refreshedHistory);
         StorageService.save(cacheKey, refreshedHistory);
+        StorageService.save(historySyncKey, Date.now());
       }).catch(error => console.warn('Failed to refresh listening history:', error));
     }
 
@@ -3979,12 +4114,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [currentUser?.id]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured() || !currentUser?.id) return;
 
     let active = true;
+    let timeoutId: number | null = null;
+
     const refreshMonthlyTrackPlays = async () => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const currentSlot = getCurrentQuarterHourSlotMs();
       const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
-      if (cached && Date.now() - cached.cachedAt < MONTHLY_PLAY_CACHE_TTL_MS) return;
+      if (cached && cached.cachedAt >= currentSlot) return;
 
       const from = new Date(getMonthlyPlayWindowStart(Date.now()));
       const monthlyPlays = await SupabaseService.fetchDailyPlaysSince(from.toISOString());
@@ -3998,20 +4138,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       StorageService.save(MONTHLY_PLAY_CACHE_KEY, nextCache);
     };
 
+    const scheduleNextSlot = () => {
+      if (!active) return;
+      const delay = Math.max(1000, getNextQuarterHourSlotMs() - Date.now() + 250);
+      timeoutId = window.setTimeout(async () => {
+        try {
+          await refreshMonthlyTrackPlays();
+        } catch (error) {
+          console.warn('Failed to refresh 30-day artist play counts:', error);
+        }
+        scheduleNextSlot();
+      }, delay);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshMonthlyTrackPlays().catch(error => {
+          console.warn('Failed to refresh 30-day artist play counts:', error);
+        });
+      }
+    };
+
     refreshMonthlyTrackPlays().catch(error => {
       console.warn('Failed to refresh 30-day artist play counts:', error);
     });
-    const interval = window.setInterval(() => {
-      refreshMonthlyTrackPlays().catch(error => {
-        console.warn('Failed to refresh 30-day artist play counts:', error);
-      });
-    }, MONTHLY_PLAY_CACHE_TTL_MS);
+    scheduleNextSlot();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     return () => {
       active = false;
-      window.clearInterval(interval);
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
-  }, []);
+  }, [currentUser?.id]);
 
   // --- Logic for Recs ---
   useEffect(() => {
@@ -4116,6 +4279,248 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : recommendedTracks
     );
   }, [tracks, albums, playlists, currentUser, listeningHistory, listeningHistoryUserId, appSettings.allowExplicitContent]);
+
+  // --- Refresh Daily Mix key at 00:00 in user's local timezone ---
+  useEffect(() => {
+    let active = true;
+    let midnightTimer: number | null = null;
+
+    const syncDateKey = () => {
+      if (!active) return;
+      const nextKey = getLocalDateKey();
+      setDailyDateKey(prev => (prev === nextKey ? prev : nextKey));
+    };
+
+    const scheduleMidnight = () => {
+      if (!active) return;
+      const delay = Math.max(1000, getNextLocalMidnightMs() - Date.now() + 250);
+      midnightTimer = window.setTimeout(() => {
+        syncDateKey();
+        scheduleMidnight();
+      }, delay);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncDateKey();
+    };
+
+    syncDateKey();
+    scheduleMidnight();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      active = false;
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
+  }, []);
+
+  // --- Daily Mix (20 tracks, refreshed at 0:00 local time, last 50 unique tracks from track_play_logs + repeats + liked + genres/artists) ---
+  useEffect(() => {
+    if (tracks.length === 0 || !currentUser) {
+      setDailyMix(previous => (previous.length ? [] : previous));
+      return;
+    }
+
+    const upcomingAlbumTrackIds = new Set(
+      albums.filter(a => a.isUpcoming || a.isAnnouncement).flatMap(a => a.trackIds || [])
+    );
+    const upcomingAlbumTitles = new Set(
+      albums
+        .filter(a => a.isUpcoming || a.isAnnouncement)
+        .map(a => a.title.trim().toLowerCase())
+    );
+
+    const playableCandidates = tracks.filter(t => {
+      if (t.isUnreleased || !t.url) return false;
+      if (!appSettings.allowExplicitContent && t.explicit) return false;
+      if (upcomingAlbumTrackIds.has(t.id)) return false;
+      if (t.album && upcomingAlbumTitles.has(t.album.trim().toLowerCase())) return false;
+      return true;
+    });
+
+    if (playableCandidates.length === 0) {
+      setDailyMix(previous => (previous.length ? [] : previous));
+      return;
+    }
+
+    const tracksById = new Map(tracks.map(track => [track.id, track]));
+    const playableById = new Map(playableCandidates.map(track => [track.id, track]));
+    const canonicalTrackIds = new Map<string, string>();
+    tracks.forEach(track => {
+      canonicalTrackIds.set(track.id, track.id);
+      (track.legacyIds || []).forEach(legacyId => canonicalTrackIds.set(legacyId, track.id));
+    });
+
+    const activeHistory = listeningHistoryUserId === currentUser.id ? listeningHistory : [];
+    const dailyCacheKey = `huevify_daily_mix_${currentUser.id}`;
+    const cachedMix = StorageService.load<{ dateKey: string; trackIds: string[]; hadHistory?: boolean } | null>(dailyCacheKey, null);
+    const targetCount = Math.min(20, playableCandidates.length);
+
+    if (
+      cachedMix &&
+      cachedMix.dateKey === dailyDateKey &&
+      Array.isArray(cachedMix.trackIds) &&
+      (cachedMix.hadHistory || activeHistory.length === 0)
+    ) {
+      const resolved = cachedMix.trackIds
+        .map(id => playableById.get(id))
+        .filter((t): t is Track => Boolean(t));
+      if (resolved.length >= targetCount) {
+        const sliced = resolved.slice(0, 20);
+        setDailyMix(prev =>
+          prev.length === sliced.length && prev.every((t, i) => t.id === sliced[i].id) ? prev : sliced
+        );
+        return;
+      }
+    }
+
+    // Collect up to 50 distinct tracks from newest listening logs, counting all repeat plays within that window (e.g. 57 plays with 1 track played 8x = 50 unique tracks)
+    const distinctWindowTrackIds = new Set<string>();
+    const windowedEntries: Array<{ track: Track; timestamp: number }> = [];
+
+    for (const entry of activeHistory) {
+      const canonicalId = canonicalTrackIds.get(entry.trackId) || entry.trackId;
+      const listenedTrack = tracksById.get(canonicalId);
+      if (!listenedTrack) continue;
+      if (!distinctWindowTrackIds.has(canonicalId) && distinctWindowTrackIds.size >= 50) {
+        break;
+      }
+      distinctWindowTrackIds.add(canonicalId);
+      windowedEntries.push({ track: listenedTrack, timestamp: entry.timestamp });
+    }
+
+    // Fallback seed if track_play_logs history is still empty for a new user
+    if (windowedEntries.length === 0 && recentlyPlayed.length > 0) {
+      recentlyPlayed.slice(0, 50).forEach((recentTrack, idx) => {
+        const canonicalId = canonicalTrackIds.get(recentTrack.id) || recentTrack.id;
+        const liveTrack = tracksById.get(canonicalId);
+        if (liveTrack) {
+          windowedEntries.push({ track: liveTrack, timestamp: Date.now() - idx * 60000 });
+        }
+      });
+    }
+
+    const likedId = `liked_${currentUser.id}`;
+    const likedPlaylist = playlists.find(p => p.id === likedId || (p.id.startsWith('liked') && p.ownerId === currentUser.id));
+    const likedIds = likedPlaylist ? likedPlaylist.tracks : [];
+    const likedSet = new Set<string>();
+
+    const trackPlayScores: Record<string, number> = {};
+    const artistScores: Record<string, number> = {};
+    const genreScores: Record<string, number> = {};
+
+    const addSignals = (track: Track, weight: number, countPlay: boolean) => {
+      if (countPlay) {
+        trackPlayScores[track.id] = (trackPlayScores[track.id] || 0) + weight;
+      }
+      const artists = new Set(
+        [track.artist, ...(track.mainArtists || [])]
+          .map(a => a.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      artists.forEach(artist => {
+        artistScores[artist] = (artistScores[artist] || 0) + weight;
+      });
+      const genre = (track.genre || '').trim().toLowerCase();
+      if (genre) {
+        genreScores[genre] = (genreScores[genre] || 0) + weight;
+      }
+    };
+
+    const totalWindowEntries = Math.max(1, windowedEntries.length);
+    windowedEntries.forEach(({ track }, index) => {
+      // Newer plays get slightly higher weight (1.0 -> 0.55) while preserving repeat counts
+      const positionWeight = 1 - (index / totalWindowEntries) * 0.45;
+      addSignals(track, positionWeight, true);
+    });
+
+    likedIds.forEach(trackId => {
+      const canonicalId = canonicalTrackIds.get(trackId) || trackId;
+      likedSet.add(canonicalId);
+      const likedTrack = tracksById.get(canonicalId);
+      if (likedTrack) addSignals(likedTrack, 2.2, false);
+    });
+
+    followedArtists.forEach(artistName => {
+      const clean = artistName.trim().toLowerCase();
+      if (clean) artistScores[clean] = (artistScores[clean] || 0) + 1.5;
+    });
+
+    const dailyHash = (trackId: string): number => {
+      let hash = 2166136261;
+      const input = `daily_mix:${currentUser.id}:${dailyDateKey}:${trackId}`;
+      for (let i = 0; i < input.length; i++) {
+        hash = Math.imul(hash ^ input.charCodeAt(i), 16777619);
+      }
+      return hash >>> 0;
+    };
+
+    const scoredCandidates = [...playableCandidates].sort((left, right) => {
+      const scoreTrack = (track: Track) => {
+        const artists = new Set(
+          [track.artist, ...(track.mainArtists || [])]
+            .map(a => a.trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const artistAffinity = Array.from(artists).reduce(
+          (sum, artist) => sum + (artistScores[artist] || 0),
+          0
+        );
+        const genreAffinity = genreScores[(track.genre || '').trim().toLowerCase()] || 0;
+        const playAffinity = trackPlayScores[track.id] || 0;
+        const likedBonus = likedSet.has(track.id) ? 2.6 : 0;
+        const dailyVariation = ((dailyHash(track.id) % 1000) / 1000) * 1.6;
+        return (
+          Math.log1p(artistAffinity) * 2.8 +
+          Math.log1p(genreAffinity) * 2.1 +
+          Math.log1p(playAffinity) * 1.9 +
+          likedBonus +
+          Math.log1p(Math.max(0, track.plays || 0)) * 0.08 +
+          dailyVariation
+        );
+      };
+      const diff = scoreTrack(right) - scoreTrack(left);
+      return diff !== 0 ? diff : dailyHash(left.id) - dailyHash(right.id);
+    });
+
+    // Diversify across primary artists (max 3 per artist on initial pass), then fill up to 20
+    const selected: Track[] = [];
+    const selectedIds = new Set<string>();
+    const artistCounts: Record<string, number> = {};
+
+    for (const candidate of scoredCandidates) {
+      if (selected.length >= 20) break;
+      const primary = (candidate.artist || '').trim().toLowerCase();
+      if (primary && (artistCounts[primary] || 0) >= 3) continue;
+      selected.push(candidate);
+      selectedIds.add(candidate.id);
+      if (primary) artistCounts[primary] = (artistCounts[primary] || 0) + 1;
+    }
+
+    if (selected.length < 20) {
+      for (const candidate of scoredCandidates) {
+        if (selected.length >= 20) break;
+        if (selectedIds.has(candidate.id)) continue;
+        selected.push(candidate);
+        selectedIds.add(candidate.id);
+      }
+    }
+
+    StorageService.save(dailyCacheKey, {
+      dateKey: dailyDateKey,
+      trackIds: selected.map(t => t.id),
+      hadHistory: activeHistory.length > 0
+    });
+
+    setDailyMix(prev =>
+      prev.length === selected.length && prev.every((t, i) => t.id === selected[i].id) ? prev : selected
+    );
+  }, [tracks, albums, playlists, currentUser, listeningHistory, listeningHistoryUserId, recentlyPlayed, followedArtists, appSettings.allowExplicitContent, dailyDateKey]);
 
   useEffect(() => {
     if (tracks.length > 0) {
@@ -4424,6 +4829,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const addedPlays = Math.floor(Math.random() * (10000 - 100 + 1)) + 100;
     const currentBasePlays = track.plays || 0;
 
+    if (isSupabaseConfigured()) {
+        // Persist listen on server right away; public UI counters will refresh together on the next sync cycle
+        const effectiveUserId = currentUser?.id ? `user_${currentUser.id}` : getOrCreateDeviceId();
+        SupabaseService.recordPlayLog(track.id, effectiveUserId, addedPlays, currentBasePlays)
+          .catch(e => console.warn('Record play log error:', e));
+        return;
+    }
+
+    // Offline / no-Supabase local fallback
     const targetHueq = track.hueq ? track.hueq.trim().toUpperCase() : null;
 
     setTracks(prev => {
@@ -4437,7 +4851,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return updated;
     });
 
-    // Save local log for offline/fallback chart calculation
     const localLogs = StorageService.load<Array<{ trackId: string; plays: number; timestamp: number }>>('huevify_play_logs', []);
     localLogs.push({ trackId: track.id, plays: addedPlays, timestamp: Date.now() });
     const cutoff = getMonthlyPlayWindowStart(Date.now());
@@ -4457,26 +4870,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } satisfies CachedMonthlyTrackPlays);
       return updated;
     });
-
-    if (isSupabaseConfigured()) {
-        const effectiveUserId = currentUser?.id ? `user_${currentUser.id}` : getOrCreateDeviceId();
-        SupabaseService.recordPlayLog(track.id, effectiveUserId, addedPlays, currentBasePlays).then(newCount => {
-            if (newCount !== null) {
-                setTracks(prev => prev.map(t => {
-                    const isMatch = t.id === track.id || Boolean(targetHueq && t.hueq && t.hueq.trim().toUpperCase() === targetHueq);
-                    return isMatch ? { ...t, plays: newCount } : t;
-                }));
-                const currentPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
-                currentPlays[track.id] = newCount;
-                tracksRef.current.forEach(t => {
-                    if (targetHueq && t.hueq && t.hueq.trim().toUpperCase() === targetHueq) {
-                        currentPlays[t.id] = newCount;
-                    }
-                });
-                StorageService.save('huevify_plays', currentPlays);
-            }
-        }).catch(e => console.warn('Record play log error:', e));
-    }
   };
 
   const getViewQueue = (): Track[] => {
@@ -4485,6 +4878,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const id = (view as any).id;
           if (id === 'history') {
               q = recentlyPlayed;
+          } else if (id === 'daily_mix') {
+              q = dailyMix;
           } else {
               const currentLikedId = currentUser ? `liked_${currentUser.id}` : 'liked';
               let pl = playlists.find(p => p.id === id || (id.startsWith('liked') && (p.id === currentLikedId || p.ownerId === currentUser?.id)));
@@ -4518,7 +4913,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return q.filter(t => tracks.some(live => live.id === t.id));
   };
 
-  const playTrack = (track: Track, newQueue?: Track[], contextAlbumId?: string) => {
+  const recordRecentContext = (type: 'ALBUM' | 'PLAYLIST', id?: string) => {
+    if (!currentUser || !id) return;
+    if (type === 'PLAYLIST' && (id === 'history' || id === 'daily_mix' || id === 'liked' || id.startsWith('liked_'))) {
+      return;
+    }
+    if (type === 'ALBUM') {
+      const alb = albums.find(a => a.id === id);
+      if (!alb || alb.isUpcoming || alb.isAnnouncement) return;
+    } else {
+      const pl = playlists.find(p => p.id === id);
+      if (!pl || pl.id === 'liked' || pl.id.startsWith('liked_')) return;
+    }
+    setRecentContexts(prev => {
+      const filtered = prev.filter(item => !(item.type === type && item.id === id));
+      const updated = [{ type, id, timestamp: Date.now() }, ...filtered].slice(0, 6);
+      StorageService.save(`huevify_recent_contexts_${currentUser.id}`, updated);
+      return updated;
+    });
+  };
+
+  const playTrack = (track: Track, newQueue?: Track[], contextAlbumId?: string, contextPlaylistId?: string) => {
     if (!track) return;
     // 1. Check if track is Explicit and allowed
     if (track.explicit && !appSettings.allowExplicitContent) {
@@ -4543,7 +4958,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const matching = albums.find(a => a.id === (view as any).id && a.trackIds && a.trackIds.includes(track.id));
         if (matching) chosenAlbumId = matching.id;
     }
-    if (!chosenAlbumId && newQueue && newQueue.length > 0) {
+    if (!chosenAlbumId && newQueue && newQueue.length > 0 && !contextPlaylistId) {
         const matchingAlbum = albums.find(a => 
             a.trackIds && 
             a.trackIds.length === newQueue.length && 
@@ -4551,6 +4966,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             a.trackIds.includes(track.id)
         );
         if (matchingAlbum) chosenAlbumId = matchingAlbum.id;
+    }
+
+    if (contextPlaylistId) {
+      recordRecentContext('PLAYLIST', contextPlaylistId);
+    } else if (chosenAlbumId) {
+      recordRecentContext('ALBUM', chosenAlbumId);
+    } else if (view.type === 'PLAYLIST') {
+      const activePid = (view as any).id;
+      const matchingPl = playlists.find(p => p.id === activePid);
+      if (matchingPl && matchingPl.tracks.includes(track.id)) {
+        recordRecentContext('PLAYLIST', matchingPl.id);
+      }
     }
 
     // When playing in a mixed playlist, charts, or user playlist, chosenAlbumId is null
@@ -5237,10 +5664,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await StorageService.clearAllCache(keepAuth);
 
       if (isSupabaseConfigured()) {
+        const activeUserId = keepAuth ? currentUser?.id : undefined;
         const [remoteCatalog, remoteArtists, remotePlaylists, remoteMod] = await Promise.all([
           SupabaseService.syncReleaseCatalog([], 0, true),
           SupabaseService.fetchArtistAccounts(),
-          SupabaseService.fetchPlaylists(),
+          SupabaseService.fetchPlaylists(activeUserId),
           SupabaseService.fetchModeratorAccount()
         ]);
         const cleanReleases = Array.isArray(remoteCatalog?.releases) ? remoteCatalog.releases.filter(r => !isTestAlbum(r)) : [];
@@ -5251,7 +5679,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (remoteCatalog) StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
         StorageService.save('huevify_release_requests', cleanReleases);
         setArtistAccounts(cleanArtists);
-        setPlaylists(ensureUserLikedPlaylist(cleanPlaylists));
+        StorageService.save('huevify_artist_accounts', cleanArtists);
+        setPlaylists(ensureUserLikedPlaylist(cleanPlaylists, keepAuth ? currentUser : null));
         refreshLibrary(cleanReleases);
         if (remoteMod) {
           setHasModerator(true);
@@ -5294,7 +5723,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       approveArtist, rejectArtist, approveRelease, rejectRelease, approveProfileEdit, rejectProfileEdit,
       verificationRequests, submitVerificationRequest, startReviewVerificationRequest, approveVerificationRequest, rejectVerificationRequest, getArtistVerificationCriteria,
       releaseRequests, profileEditRequests, hasModerator, existingArtists, getTrackByHueq,
-      tracks, setTracks, albums, playlists, recommendations, recentlyPlayed, followedArtists, currentTrack, setCurrentTrack, currentQueue, isPlaying, playMode, isShuffle, volume, progress, duration, view,
+      tracks, setTracks, albums, playlists, recommendations, dailyMix, recentlyPlayed, recentContexts, followedArtists, currentTrack, setCurrentTrack, currentQueue, isPlaying, playMode, isShuffle, volume, progress, duration, view,
       isCreatePlaylistOpen, setCreatePlaylistOpen, playlistIdToEdit, setPlaylistIdToEdit,
       isMobilePlayerOpen, setMobilePlayerOpen,
       isFullScreenLyricsOpen, setFullScreenLyricsOpen, toggleFullScreenLyrics,
@@ -5305,7 +5734,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       shareModalData, openShareModal, closeShareModal, popularMode, setPopularMode,
       setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, setVolume, toggleRepeat, toggleShuffle,
       createPlaylist, editPlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, togglePlaylistSave, toggleLike, isLiked,
-      toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo
+      toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo, reloadArtistAndModerationData
     }}>
       {children}
     </StoreContext.Provider>

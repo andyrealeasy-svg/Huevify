@@ -7,6 +7,7 @@ import {
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { extractColorFromImage, getCachedColor, ExtractedColors, getHashPalette } from '../utils/colorExtractor.ts';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase.ts';
+import { SmartImage } from './SmartImage.tsx';
 
 const formatTime = (seconds: number) => {
   if (!seconds || isNaN(seconds)) return "0:00";
@@ -287,8 +288,10 @@ export const FullScreenLyrics: React.FC = () => {
           {/* Track thumbnail + info */}
           <div className="flex items-center gap-3 min-w-0">
             {cover && (
-              <img 
-                src={cover} 
+              <SmartImage 
+                src={cover}
+                thumbSrc={currentTrack.coverThumb}
+                useThumb={true}
                 alt={currentTrack.title}
                 className="w-10 h-10 sm:w-12 sm:h-12 rounded-lg object-cover shadow border border-white/10 shrink-0" 
               />

@@ -157,3 +157,45 @@ export function formatNumericReleaseDate(dateString?: string): string {
   const monthStr = String(parts.month).padStart(2, '0');
   return `${dayStr}/${monthStr}/${parts.year}`;
 }
+
+/**
+ * Returns the timestamp (ms) of the current 15-minute wall-clock slot
+ * aligned to 00:00, 00:15, 00:30, 00:45, etc.
+ */
+export function getCurrentQuarterHourSlotMs(now: number = Date.now()): number {
+  const date = new Date(now);
+  const slotMinute = Math.floor(date.getMinutes() / 15) * 15;
+  date.setMinutes(slotMinute, 0, 0);
+  return date.getTime();
+}
+
+/**
+ * Returns the timestamp (ms) of the next 15-minute wall-clock boundary
+ * (:00, :15, :30, :45).
+ */
+export function getNextQuarterHourSlotMs(now: number = Date.now()): number {
+  const date = new Date(getCurrentQuarterHourSlotMs(now));
+  date.setMinutes(date.getMinutes() + 15, 0, 0);
+  return date.getTime();
+}
+
+/**
+ * Returns YYYY-MM-DD in the user's local timezone.
+ */
+export function getLocalDateKey(now: number = Date.now()): string {
+  const date = new Date(now);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Returns the timestamp (ms) of the next 00:00:00.000 in the user's local timezone.
+ */
+export function getNextLocalMidnightMs(now: number = Date.now()): number {
+  const date = new Date(now);
+  date.setHours(24, 0, 0, 0);
+  return date.getTime();
+}
+

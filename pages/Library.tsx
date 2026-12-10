@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../context/StoreContext.tsx';
-import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, Share2, TrendingUp, Disc3 } from '../components/Icons.tsx';
+import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, Share2, TrendingUp, Disc3, Sparkles } from '../components/Icons.tsx';
 import { ArtistDiscography } from '../components/ArtistDiscography.tsx';
 import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
 import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
@@ -15,6 +15,7 @@ import { formatCompactNumber } from '../utils/formatters.ts';
 import { extractColorFromImage, getCachedColor, ExtractedColors } from '../utils/colorExtractor.ts';
 import { formatReleaseDateDisplay } from '../utils/dateUtils.ts';
 import { SkeletonTrackRows } from '../components/Skeleton.tsx';
+import { DailyMixCover } from '../components/DailyMixCover.tsx';
 
 const ARTIST_LOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const artistLogRequests = new Map<string, Promise<Record<string, number> | null>>();
@@ -755,7 +756,7 @@ export const Library = () => {
   const { 
     view, playlists, tracks, albums, isLiked, toggleLike, playTrack, 
     removeFromPlaylist, goBack, setCreatePlaylistOpen, setPlaylistIdToEdit, setView, 
-    toggleAlbumLike, isAlbumLiked, deletePlaylist, openAddToPlaylist, recentlyPlayed,
+    toggleAlbumLike, isAlbumLiked, deletePlaylist, openAddToPlaylist, recentlyPlayed, dailyMix,
     goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed,
     currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, artistAccounts, getTrackCover, getArtistAvatar,
     currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal
@@ -777,6 +778,11 @@ export const Library = () => {
       if (pid === 'history') {
         return recentlyPlayed.length > 0 ? getTrackCover(recentlyPlayed[0]) : '';
       }
+      if (pid === 'daily_mix') {
+        if (dailyMix.length === 0) return '';
+        const leadArtist = dailyMix[0].artist;
+        return (leadArtist ? getArtistAvatar(leadArtist) : undefined) || getTrackCover(dailyMix[0]);
+      }
       const pl = playlists.find(p => p && (p.id === pid || String(p.id) === String(pid)));
       if (pl?.customCover) return pl.customCover;
       if (pl?.tracks && pl.tracks.length > 0) {
@@ -785,7 +791,7 @@ export const Library = () => {
       }
     }
     return '';
-  }, [view, albums, playlists, tracks, recentlyPlayed, getAlbumCover, getTrackCover, appSettings?.albumCoverIndexes]);
+  }, [view, albums, playlists, tracks, recentlyPlayed, dailyMix, getAlbumCover, getTrackCover, getArtistAvatar, appSettings?.albumCoverIndexes]);
 
   useEffect(() => {
     if (!currentDetailCover) {
@@ -1027,7 +1033,18 @@ export const Library = () => {
                                       ) : (
                                           <ListMusic size={32} className="text-secondary md:w-10 md:h-10" />
                                       )}
-                                      <div className="absolute bottom-2 right-2 w-8 h-8 md:w-10 md:h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300">
+                                      <div
+                                          onClick={(e) => {
+                                              e.stopPropagation();
+                                              const plTracks = (pl.tracks || [])
+                                                .map((tid: string) => tracks.find(tr => tr.id === tid))
+                                                .filter((tr): tr is NonNullable<typeof tr> => Boolean(tr && !tr.isUnreleased && tr.url));
+                                              if (plTracks.length > 0) {
+                                                  playTrack(plTracks[0], plTracks, undefined, pl.id);
+                                              }
+                                          }}
+                                          className="absolute bottom-2 right-2 w-8 h-8 md:w-10 md:h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
+                                      >
                                           <Play fill="black" size={16} className="text-black ml-1 md:w-5 md:h-5" />
                                       </div>
                                   </div>
@@ -1113,6 +1130,7 @@ export const Library = () => {
     let id = (view as any).id;
     let isLikedSongs = Boolean(id && typeof id === 'string' && id.startsWith('liked'));
     let isHistory = id === 'history';
+    let isDailyMix = id === 'daily_mix';
     let isSystem = false;
     let playlistOwnerId: string | undefined;
     let creatorName: string | undefined;
@@ -1132,6 +1150,14 @@ export const Library = () => {
          items = recentlyPlayed;
          if (recentlyPlayed.length > 0) cover = getTrackCover(recentlyPlayed[0]);
          releaseType = t('playlist');
+      } else if (isDailyMix) {
+         title = t('dailyMix');
+         subtitle = `${dailyMix.length} ${t('songs')}`;
+         description = t('dailyMixDesc');
+         isSystem = true;
+         items = dailyMix;
+         if (dailyMix.length > 0) cover = getTrackCover(dailyMix[0]);
+         releaseType = t('dailyMixLabel');
       } else {
           let pl: any = undefined;
           if (isLikedSongs) {
@@ -1263,7 +1289,7 @@ export const Library = () => {
           />
 
           {/* Layer 2: True Cover Blurred Ambient Art (100% matches the artwork vibe & background) */}
-          {cover && !isLikedSongs && !isHistory && (
+          {cover && !isLikedSongs && !isHistory && !isDailyMix && (
             <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
               <img 
                 src={cover} 
@@ -1332,6 +1358,14 @@ export const Library = () => {
                       <div className="w-full h-full bg-gradient-to-br from-indigo-700 to-blue-300 flex items-center justify-center">
                           <Heart size={64} fill="white" className="text-white" />
                       </div>
+                  ) : isDailyMix ? (
+                      <DailyMixCover
+                        size="lg"
+                        title={t('dailyMix')}
+                        artistName={dailyMix[0]?.artist}
+                        avatarUrl={(dailyMix[0]?.artist ? getArtistAvatar(dailyMix[0].artist) : undefined) || (dailyMix[0] ? getTrackCover(dailyMix[0]) : '')}
+                        className="w-full h-full"
+                      />
                   ) : isHistory ? (
                       <div className="w-full h-full bg-surface-highlight flex items-center justify-center">
                           <ListMusic size={64} className="text-secondary" />
@@ -1558,7 +1592,7 @@ export const Library = () => {
                    disabled={playableTracks.length === 0}
                    onClick={() => {
                      if (playableTracks.length > 0) {
-                       playTrack(playableTracks[0], playableTracks, !isPlaylist ? (currentAlbumObj?.id || id) : undefined);
+                       playTrack(playableTracks[0], playableTracks, !isPlaylist ? (currentAlbumObj?.id || id) : undefined, isPlaylist ? id : undefined);
                      }
                    }}
                    className={`w-12 h-12 md:w-14 md:h-14 bg-primary rounded-full flex items-center justify-center transition shadow-primary-glow ${
@@ -1689,10 +1723,11 @@ export const Library = () => {
                    index={idx}
                    queue={items}
                    contextAlbumId={!isPlaylist ? (currentAlbumObj?.id || (view as any).id) : undefined}
+                   contextPlaylistId={isPlaylist ? id : undefined}
                    customCover={albumCover}
                    disabled={isTrackDisabled}
                    hideMetadata={hideTrackMetadata}
-                   onRemoveFromPlaylist={isPlaylist && !isLikedSongs && !isHistory && isOwner ? () => removeFromPlaylist((view as any).id, track.id) : undefined}
+                   onRemoveFromPlaylist={isPlaylist && !isLikedSongs && !isHistory && !isDailyMix && isOwner ? () => removeFromPlaylist((view as any).id, track.id) : undefined}
                  />
                );
              })}

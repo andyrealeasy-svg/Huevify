@@ -2,6 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
 import { ArrowLeft, Play, ChevronRight, Music2 } from './Icons.tsx';
 import { Album, Track } from '../types.ts';
+import { SmartImage } from './SmartImage.tsx';
+import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
 
 interface ArtistDiscographyProps {
   artistName: string;
@@ -95,27 +97,6 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
         });
       })
       .map(album => {
-        const albumTracks = (album.trackIds || [])
-          .map(tid => tracks.find(t => t.id === tid))
-          .filter((t): t is Track => !!t);
-
-        const featTrackTitles = albumTracks
-          .filter(track => {
-            if (track.feat) {
-              const featLower = track.feat.toLowerCase();
-              const parts = featLower.split(/[,&/]/).map(p => p.trim());
-              if (parts.includes(artistLower) || featLower.includes(artistLower)) return true;
-            }
-            if (track.mainArtists && track.mainArtists.some(ma => ma.toLowerCase() === artistLower)) {
-              return true;
-            }
-            if (track.artist?.toLowerCase() === artistLower) {
-              return true;
-            }
-            return false;
-          })
-          .map(t => t.title);
-
         return {
           album,
           releaseTime: getAlbumReleaseTime(album)
@@ -125,6 +106,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
   }, [albums, tracks, artistName]);
 
   const artistAccount = artistAccounts.find(a => a.artistName === artistName && a.status === 'APPROVED');
+
+  const paginatedAlbums = useInfinitePagination(albumReleases, 25, `disc_alb:${artistName}:${activeTab}`);
+  const paginatedSingles = useInfinitePagination(singleReleases, 25, `disc_sgl:${artistName}:${activeTab}`);
+  const paginatedAppearsOn = useInfinitePagination(appearsOnData, 25, `disc_app:${artistName}:${activeTab}`);
 
   const handlePlayAlbum = (e: React.MouseEvent, album: Album) => {
     e.stopPropagation();
@@ -174,8 +159,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
         </div>
 
         {artistAccount?.avatar && (
-          <img 
+          <SmartImage 
             src={artistAccount.avatar} 
+            thumbSrc={artistAccount.avatarThumb}
+            useThumb={true}
             alt={artistName}
             className="w-10 h-10 rounded-full object-cover border border-white/10 hidden sm:block" 
           />
@@ -235,8 +222,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
             >
               <div className="flex items-center gap-3.5 overflow-hidden min-w-0">
                 <div className="relative w-14 h-14 md:w-16 md:h-16 shrink-0 rounded-xl overflow-hidden shadow-md">
-                  <img 
+                  <SmartImage 
                     src={getAlbumCover(latestRelease.id)} 
+                    thumbSrc={latestRelease.coverThumbs?.[0]}
+                    useThumb={true}
                     alt={latestRelease.title}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                   />
@@ -284,7 +273,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
             </div>
 
             <div className="flex flex-col gap-2">
-              {albumReleases.map(album => {
+              {paginatedAlbums.visibleItems.map(album => {
                 return (
                   <div 
                     key={album.id}
@@ -297,8 +286,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   >
                     <div className="flex items-center gap-3.5 overflow-hidden min-w-0">
                       <div className="relative w-14 h-14 md:w-16 md:h-16 shrink-0 rounded-xl overflow-hidden shadow-md">
-                        <img 
+                        <SmartImage 
                           src={getAlbumCover(album.id)} 
+                          thumbSrc={album.coverThumbs?.[0]}
+                          useThumb={true}
                           alt={album.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                         />
@@ -334,6 +325,11 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   </div>
                 );
               })}
+              {paginatedAlbums.hasMore && (
+                <div ref={paginatedAlbums.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                  Загрузка альбомов...
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -349,7 +345,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
             </div>
 
             <div className="flex flex-col gap-2">
-              {singleReleases.map(single => {
+              {paginatedSingles.visibleItems.map(single => {
                 const releaseType = single.type === 'EP' ? 'EP' : t('single', 'Сингл');
                 return (
                   <div 
@@ -363,8 +359,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   >
                     <div className="flex items-center gap-3.5 overflow-hidden min-w-0">
                       <div className="relative w-14 h-14 md:w-16 md:h-16 shrink-0 rounded-xl overflow-hidden shadow-md">
-                        <img 
+                        <SmartImage 
                           src={getAlbumCover(single.id)} 
+                          thumbSrc={single.coverThumbs?.[0]}
+                          useThumb={true}
                           alt={single.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                         />
@@ -400,6 +398,11 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   </div>
                 );
               })}
+              {paginatedSingles.hasMore && (
+                <div ref={paginatedSingles.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                  Загрузка синглов...
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -415,7 +418,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
             </div>
 
             <div className="flex flex-col gap-2">
-              {appearsOnData.map(({ album }) => {
+              {paginatedAppearsOn.visibleItems.map(({ album }) => {
                 const releaseType = album.type === 'Mixtape' ? 'Микстейп' : album.type === 'EP' ? 'EP' : album.type === 'Single' ? t('single', 'Сингл') : t('album', 'Альбом');
                 return (
                   <div 
@@ -429,8 +432,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   >
                     <div className="flex items-center gap-3.5 overflow-hidden min-w-0">
                       <div className="relative w-14 h-14 md:w-16 md:h-16 shrink-0 rounded-xl overflow-hidden shadow-md">
-                        <img 
+                        <SmartImage 
                           src={getAlbumCover(album.id)} 
+                          thumbSrc={album.coverThumbs?.[0]}
+                          useThumb={true}
                           alt={album.title}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
                         />
@@ -466,6 +471,11 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                   </div>
                 );
               })}
+              {paginatedAppearsOn.hasMore && (
+                <div ref={paginatedAppearsOn.sentinelRef} className="py-3 text-center text-xs text-secondary">
+                  Загрузка релизов...
+                </div>
+              )}
             </div>
           </div>
         )}

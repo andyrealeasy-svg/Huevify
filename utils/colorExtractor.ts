@@ -1,28 +1,68 @@
 /**
  * Dynamic Cover Color Extractor for Huevify
- * Extracts the dominant / atmospheric color palette from track covers
- * to generate Spotify-style adaptive gradients for full-screen players.
+ * Extracts dominant / atmospheric palettes from track covers with persistent LRU caching,
+ * in-flight request deduplication, and unified CORS handling so images aren't fetched multiple times.
  */
 
+import { StorageService } from '../services/storage';
+
 export interface ExtractedColors {
-  primary: string;       // Dominant vibrant tone, e.g. "rgb(185, 95, 140)"
-  dark: string;          // e.g. "rgb(25, 15, 20)"
-  gradient: string;      // CSS background gradient
-  glow: string;          // Radial glow CSS
+  primary: string;
+  dark: string;
+  gradient: string;
+  glow: string;
   rgb: [number, number, number];
-  backgroundColor?: string; // Specific background color of cover artwork, e.g. "rgb(35, 40, 52)"
+  backgroundColor?: string;
   backgroundRgb?: [number, number, number];
-  backgroundGradient?: string; // Adaptive gradient matching the cover background
+  backgroundGradient?: string;
 }
 
-// In-memory cache for instant lookups on subsequent plays
+const COLOR_CACHE_KEY = 'huevify_color_cache_v1';
+const MAX_PERSISTENT_COLORS = 200;
+
+// In-memory cache + in-flight deduplication map
 const colorCache = new Map<string, ExtractedColors>();
+const pendingExtractions = new Map<string, Promise<ExtractedColors>>();
+let persistentHydrated = false;
+
+function hydratePersistentColors(): void {
+  if (persistentHydrated) return;
+  persistentHydrated = true;
+  try {
+    const saved = StorageService.load<Record<string, ExtractedColors>>(COLOR_CACHE_KEY, {});
+    if (saved && typeof saved === 'object') {
+      Object.entries(saved).forEach(([url, palette]) => {
+        if (url && palette && palette.gradient) {
+          colorCache.set(url, palette);
+        }
+      });
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function persistColorEntry(imageUrl: string, palette: ExtractedColors): void {
+  if (!imageUrl || imageUrl.startsWith('data:') || imageUrl.startsWith('blob:')) return;
+  colorCache.set(imageUrl, palette);
+  try {
+    const saved = StorageService.load<Record<string, ExtractedColors>>(COLOR_CACHE_KEY, {});
+    const entries = Object.entries(saved || {}).filter(([k]) => k !== imageUrl);
+    entries.push([imageUrl, palette]);
+    if (entries.length > MAX_PERSISTENT_COLORS) {
+      entries.splice(0, entries.length - MAX_PERSISTENT_COLORS);
+    }
+    StorageService.save(COLOR_CACHE_KEY, Object.fromEntries(entries));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function getCachedColor(imageUrl: string): ExtractedColors | null {
+  hydratePersistentColors();
   return colorCache.get(imageUrl) || null;
 }
 
-// Refined default dark slate fallback
 const DEFAULT_PALETTE: ExtractedColors = {
   primary: 'rgb(55, 65, 81)',
   dark: 'rgb(15, 18, 25)',
@@ -31,33 +71,44 @@ const DEFAULT_PALETTE: ExtractedColors = {
   rgb: [43, 48, 64],
   backgroundColor: 'rgb(35, 40, 52)',
   backgroundRgb: [35, 40, 52],
-  backgroundGradient: 'linear-gradient(180deg, #232834 0%, rgba(25, 30, 42, 0.6) 40%, rgba(18, 18, 18, 0.95) 75%, #121212 100%)'
+  backgroundGradient:
+    'linear-gradient(180deg, #232834 0%, rgba(25, 30, 42, 0.6) 40%, rgba(18, 18, 18, 0.95) 75%, #121212 100%)',
 };
 
-/**
- * Generate a deterministic pleasant fallback palette based on a text string
- */
 export function getHashPalette(seed: string): ExtractedColors {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     hash = seed.charCodeAt(i) + ((hash << 5) - hash);
   }
   const hue = Math.abs(hash) % 360;
-  // Deep vibrant tone
-  const s = 55; // 55% saturation
-  const l = 32; // 32% lightness for readability
+  const s = 55;
+  const l = 32;
 
-  // Convert HSL to RGB
   const c = (1 - Math.abs(2 * (l / 100) - 1)) * (s / 100);
   const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
   const m = l / 100 - c / 2;
-  let r = 0, g = 0, b = 0;
-  if (hue < 60) { r = c; g = x; b = 0; }
-  else if (hue < 120) { r = x; g = c; b = 0; }
-  else if (hue < 180) { r = 0; g = c; b = x; }
-  else if (hue < 240) { r = 0; g = x; b = c; }
-  else if (hue < 300) { r = x; g = 0; b = c; }
-  else { r = c; g = 0; b = x; }
+  let r = 0,
+    g = 0,
+    b = 0;
+  if (hue < 60) {
+    r = c;
+    g = x;
+  } else if (hue < 120) {
+    r = x;
+    g = c;
+  } else if (hue < 180) {
+    g = c;
+    b = x;
+  } else if (hue < 240) {
+    g = x;
+    b = c;
+  } else if (hue < 300) {
+    r = x;
+    b = c;
+  } else {
+    r = c;
+    b = x;
+  }
 
   const targetR = Math.round((r + m) * 255);
   const targetG = Math.round((g + m) * 255);
@@ -67,14 +118,13 @@ export function getHashPalette(seed: string): ExtractedColors {
 }
 
 function buildPalette(
-  r: number, 
-  g: number, 
-  b: number, 
-  bgR?: number, 
-  bgG?: number, 
+  r: number,
+  g: number,
+  b: number,
+  bgR?: number,
+  bgG?: number,
   bgB?: number
 ): ExtractedColors {
-  // Balance brightness so white text above it is perfectly readable
   const lum = 0.299 * r + 0.587 * g + 0.114 * b;
   let balancedR = r;
   let balancedG = g;
@@ -103,12 +153,10 @@ function buildPalette(
   const gradient = `linear-gradient(180deg, rgb(${balancedR}, ${balancedG}, ${balancedB}) 0%, rgb(${rMid}, ${gMid}, ${bMid}) 42%, rgb(${rDark}, ${gDark}, ${bDark}) 75%, #09090b 100%)`;
   const glow = `radial-gradient(circle at 50% 32%, rgba(${balancedR}, ${balancedG}, ${balancedB}, 0.55) 0%, transparent 68%)`;
 
-  // Cover background tone calculation
   let finalBgR = bgR !== undefined ? bgR : balancedR;
   let finalBgG = bgG !== undefined ? bgG : balancedG;
   let finalBgB = bgB !== undefined ? bgB : balancedB;
 
-  // Harmonize background luminance for interface readability
   const bgLum = 0.299 * finalBgR + 0.587 * finalBgG + 0.114 * finalBgB;
   if (bgLum > 135) {
     const factor = 135 / bgLum;
@@ -136,7 +184,7 @@ function buildPalette(
     rgb: [balancedR, balancedG, balancedB],
     backgroundColor: `rgb(${finalBgR}, ${finalBgG}, ${finalBgB})`,
     backgroundRgb: [finalBgR, finalBgG, finalBgB],
-    backgroundGradient
+    backgroundGradient,
   };
 }
 
@@ -152,13 +200,13 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
   const imageData = ctx.getImageData(0, 0, size, size);
   const data = imageData.data;
 
-  // 1. Specifically sample perimeter (edges and corners) to identify the cover's background color ("фон обложки")
-  const edgeMargin = Math.max(2, Math.floor(size * 0.14)); // outer 14% frame of the cover
+  const edgeMargin = Math.max(2, Math.floor(size * 0.14));
   const bgBins: Map<number, { count: number; sumR: number; sumG: number; sumB: number }> = new Map();
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const isPerimeter = x < edgeMargin || x >= size - edgeMargin || y < edgeMargin || y >= size - edgeMargin;
+      const isPerimeter =
+        x < edgeMargin || x >= size - edgeMargin || y < edgeMargin || y >= size - edgeMargin;
       if (!isPerimeter) continue;
 
       const idx = (y * size + x) * 4;
@@ -169,12 +217,7 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
 
       if (a < 128) continue;
 
-      // Group into 16 bins per channel
-      const rBin = r >> 4;
-      const gBin = g >> 4;
-      const bBin = b >> 4;
-      const key = (rBin << 8) | (gBin << 4) | bBin;
-
+      const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
       const existing = bgBins.get(key);
       if (existing) {
         existing.count += 1;
@@ -187,7 +230,6 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
     }
   }
 
-  // Find dominant background color from perimeter
   let bestBgBin: { count: number; sumR: number; sumG: number; sumB: number } | null = null;
   let maxBgCount = -1;
   for (const bin of bgBins.values()) {
@@ -207,8 +249,10 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
     bgTargetB = Math.round(bestBgBin.sumB / bestBgBin.count);
   }
 
-  // 2. Sample all pixels for dominant vibrant/atmospheric color
-  const bins: Map<number, { count: number; totalWeight: number; sumR: number; sumG: number; sumB: number; maxSat: number }> = new Map();
+  const bins: Map<
+    number,
+    { count: number; totalWeight: number; sumR: number; sumG: number; sumB: number; maxSat: number }
+  > = new Map();
 
   for (let i = 0; i < data.length; i += 4) {
     const r = data[i];
@@ -224,16 +268,11 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
     const sat = max === 0 ? 0 : delta / max;
     const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
-    // Filter out extreme near-whites or pure pitch black when searching for vibrant tones
     if (lum > 0.94 && sat < 0.15) continue;
     if (lum < 0.06) continue;
 
     const weight = 1 + sat * 3.5 + (1 - Math.abs(lum - 0.5) * 1.8);
-
-    const rBin = r >> 4;
-    const gBin = g >> 4;
-    const bBin = b >> 4;
-    const key = (rBin << 8) | (gBin << 4) | bBin;
+    const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
 
     const existing = bins.get(key);
     if (existing) {
@@ -250,18 +289,17 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
         sumR: r,
         sumG: g,
         sumB: b,
-        maxSat: sat
+        maxSat: sat,
       });
     }
   }
 
   if (bins.size === 0) {
-    return bgTargetR !== undefined 
-      ? buildPalette(bgTargetR, bgTargetG!, bgTargetB!, bgTargetR, bgTargetG!, bgTargetB!) 
+    return bgTargetR !== undefined
+      ? buildPalette(bgTargetR, bgTargetG!, bgTargetB!, bgTargetR, bgTargetG!, bgTargetB!)
       : DEFAULT_PALETTE;
   }
 
-  // Pick the winning bin with highest weighted score
   let bestBin: { count: number; sumR: number; sumG: number; sumB: number } | null = null;
   let highestScore = -1;
 
@@ -274,8 +312,8 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
   }
 
   if (!bestBin || bestBin.count === 0) {
-    return bgTargetR !== undefined 
-      ? buildPalette(bgTargetR, bgTargetG!, bgTargetB!, bgTargetR, bgTargetG!, bgTargetB!) 
+    return bgTargetR !== undefined
+      ? buildPalette(bgTargetR, bgTargetG!, bgTargetB!, bgTargetR, bgTargetG!, bgTargetB!)
       : DEFAULT_PALETTE;
   }
 
@@ -286,81 +324,65 @@ function processImageElement(img: HTMLImageElement): ExtractedColors {
   return buildPalette(targetR, targetG, targetB, bgTargetR, bgTargetG, bgTargetB);
 }
 
-async function tryFetchAsBlob(imageUrl: string): Promise<ExtractedColors> {
-  try {
-    const res = await fetch(imageUrl);
-    const blob = await res.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const palette = processImageElement(img);
-          URL.revokeObjectURL(blobUrl);
-          resolve(palette);
-        } catch (e) {
-          URL.revokeObjectURL(blobUrl);
-          reject(e);
-        }
-      };
-      img.onerror = (e) => {
-        URL.revokeObjectURL(blobUrl);
-        reject(e);
-      };
-      img.src = blobUrl;
-    });
-  } catch {
-    return DEFAULT_PALETTE;
-  }
-}
-
 /**
  * Extract dominant vibrant palette from an image URL.
- * Includes caching, CORS handling, fallback blobs, and title-based seed fallback.
+ * Deduplicates simultaneous calls, uses persistent LRU cache, and matches CORS attributes
+ * so cached <img> assets don't re-trigger redundant Storage/Filebase network requests.
  */
 export async function extractColorFromImage(imageUrl: string, fallbackSeed = ''): Promise<ExtractedColors> {
   if (!imageUrl) {
     return fallbackSeed ? getHashPalette(fallbackSeed) : DEFAULT_PALETTE;
   }
 
-  if (colorCache.has(imageUrl)) {
-    return colorCache.get(imageUrl)!;
-  }
+  hydratePersistentColors();
 
-  return new Promise((resolve) => {
-    // Timeout safeguard: 1.5s max
-    const timeout = setTimeout(() => {
-      const fallback = fallbackSeed ? getHashPalette(fallbackSeed) : DEFAULT_PALETTE;
-      colorCache.set(imageUrl, fallback);
-      resolve(fallback);
-    }, 1500);
+  const cached = colorCache.get(imageUrl);
+  if (cached) return cached;
 
-    const finish = (palette: ExtractedColors) => {
+  const inflight = pendingExtractions.get(imageUrl);
+  if (inflight) return inflight;
+
+  const promise = new Promise<ExtractedColors>((resolve) => {
+    const fallbackPalette = fallbackSeed ? getHashPalette(fallbackSeed) : DEFAULT_PALETTE;
+    let settled = false;
+
+    const finish = (palette: ExtractedColors, persist = true) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timeout);
       colorCache.set(imageUrl, palette);
+      if (persist) persistColorEntry(imageUrl, palette);
       resolve(palette);
     };
 
+    const timeout = setTimeout(() => {
+      finish(fallbackPalette, false);
+    }, 2000);
+
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!imageUrl.startsWith('data:') && !imageUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
 
     img.onload = () => {
       try {
         const palette = processImageElement(img);
-        finish(palette);
-      } catch (err) {
-        tryFetchAsBlob(imageUrl)
-          .then(finish)
-          .catch(() => finish(fallbackSeed ? getHashPalette(fallbackSeed) : DEFAULT_PALETTE));
+        finish(palette, true);
+      } catch {
+        // Canvas tainted or CORS blocked -> use deterministic hash palette without re-fetching
+        finish(fallbackPalette, true);
       }
     };
 
     img.onerror = () => {
-      tryFetchAsBlob(imageUrl)
-        .then(finish)
-        .catch(() => finish(fallbackSeed ? getHashPalette(fallbackSeed) : DEFAULT_PALETTE));
+      finish(fallbackPalette, false);
     };
 
     img.src = imageUrl;
+  }).finally(() => {
+    pendingExtractions.delete(imageUrl);
   });
+
+  pendingExtractions.set(imageUrl, promise);
+  return promise;
 }

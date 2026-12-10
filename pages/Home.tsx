@@ -7,7 +7,10 @@ import { TrackRow } from '../components/TrackRow.tsx';
 import { StorageService } from '../services/storage.ts';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase.ts';
 import { formatCompactNumber } from '../utils/formatters.ts';
+import { getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs } from '../utils/dateUtils.ts';
 import { SkeletonBlock, SkeletonFeatureCards, SkeletonMediaCards, SkeletonTrackRows } from '../components/Skeleton.tsx';
+import { WrappedPromoBanner } from '../components/WrappedPromoBanner.tsx';
+import { DailyMixCover } from '../components/DailyMixCover.tsx';
 
 const formatDuration = (seconds: number) => {
     const min = Math.floor(seconds / 60);
@@ -16,30 +19,71 @@ const formatDuration = (seconds: number) => {
 };
 
 export const Home = () => {
-  const { albums, setView, tracks, playTrack, recommendations, recentlyPlayed, currentUser, setProfileModalOpen, appSettings, dailyChart, goToArtist, likedPlaylistId, getTrackCover, getAlbumCover, getArtistAvatar, getArtistStats, existingArtists, artistAccounts, currentTrack, isPlaying, t } = useStore();
+  const { albums, setView, tracks, playlists, playTrack, recommendations, dailyMix, recentlyPlayed, recentContexts, currentUser, setProfileModalOpen, appSettings, dailyChart, goToArtist, likedPlaylistId, getTrackCover, getAlbumCover, getArtistAvatar, getArtistStats, existingArtists, artistAccounts, currentTrack, isPlaying, t } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
+  const HOME_14D_CACHE_KEY = 'huevify_home_plays_14d_v1';
+
   const [isLoading, setIsLoading] = useState(true);
-  const [remotePlays14d, setRemotePlays14d] = useState<Record<string, number>>({});
+  const [remotePlays14d, setRemotePlays14d] = useState<Record<string, number>>(() => {
+    const cached = StorageService.load<{ cachedAt: number; plays: Record<string, number> } | null>(HOME_14D_CACHE_KEY, null);
+    return cached?.plays || {};
+  });
 
   useEffect(() => {
     let isMounted = true;
+    let slotTimer: number | null = null;
     const timer = setTimeout(() => {
       if (isMounted) setIsLoading(false);
     }, 400);
 
-    if (isSupabaseConfigured()) {
-      const twoWeeksAgoISO = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const refreshHomePlays = async () => {
+      if (!isMounted || !isSupabaseConfigured()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const currentSlot = getCurrentQuarterHourSlotMs();
+      const cached = StorageService.load<{ cachedAt: number; plays: Record<string, number> } | null>(HOME_14D_CACHE_KEY, null);
+      if (cached && cached.cachedAt >= currentSlot) return;
 
-      SupabaseService.fetchDailyPlaysSince(twoWeeksAgoISO).then(res => {
+      const twoWeeksAgoISO = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+      try {
+        const res = await SupabaseService.fetchDailyPlaysSince(twoWeeksAgoISO);
         if (isMounted && res) {
           setRemotePlays14d(res);
+          StorageService.save(HOME_14D_CACHE_KEY, { cachedAt: Date.now(), plays: res });
         }
-      }).catch(err => console.warn('Home 14d plays fetch error:', err));
+      } catch (err) {
+        console.warn('Home 14d plays fetch error:', err);
+      }
+    };
+
+    const scheduleNextSlot = () => {
+      if (!isMounted || !isSupabaseConfigured()) return;
+      const delay = Math.max(1000, getNextQuarterHourSlotMs() - Date.now() + 250);
+      slotTimer = window.setTimeout(async () => {
+        await refreshHomePlays();
+        scheduleNextSlot();
+      }, delay);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshHomePlays();
+      }
+    };
+
+    refreshHomePlays();
+    scheduleNextSlot();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
     }
+
     return () => { 
       isMounted = false; 
       clearTimeout(timer);
+      if (slotTimer !== null) window.clearTimeout(slotTimer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, []);
 
@@ -174,6 +218,57 @@ export const Home = () => {
       .slice(0, 10);
   }, [existingArtists, artistAccounts, albums, tracks, getArtistStats, getArtistAvatar, getTrackCover]);
 
+  const recentQuickItems = useMemo(() => {
+    const items: Array<{
+      key: string;
+      type: 'ALBUM' | 'PLAYLIST';
+      id: string;
+      title: string;
+      subtitle: string;
+      cover: string;
+      playableTracks: typeof tracks;
+    }> = [];
+
+    for (const ctx of recentContexts) {
+      if (items.length >= 3) break;
+      if (ctx.type === 'ALBUM') {
+        const alb = albums.find(a => a.id === ctx.id);
+        if (!alb || alb.isUpcoming || alb.isAnnouncement) continue;
+        const albTracks = (alb.trackIds || [])
+          .map(tid => tracks.find(tr => tr.id === tid))
+          .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+        items.push({
+          key: `ALBUM:${alb.id}`,
+          type: 'ALBUM',
+          id: alb.id,
+          title: alb.title,
+          subtitle: alb.artist || t('album'),
+          cover: getAlbumCover ? getAlbumCover(alb.id) : (alb.covers?.[0] || ''),
+          playableTracks: albTracks
+        });
+      } else {
+        const pl = playlists.find(p => p.id === ctx.id);
+        if (!pl || pl.id === 'liked' || pl.id.startsWith('liked_')) continue;
+        const plTracks = (pl.tracks || [])
+          .map(tid => tracks.find(tr => tr.id === tid))
+          .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+        const firstTrack = (pl.tracks || []).length > 0 ? tracks.find(tr => tr.id === pl.tracks[0]) : undefined;
+        const cover = pl.customCover || (firstTrack ? getTrackCover(firstTrack) : '');
+        items.push({
+          key: `PLAYLIST:${pl.id}`,
+          type: 'PLAYLIST',
+          id: pl.id,
+          title: pl.name || t('playlist'),
+          subtitle: pl.creatorName ? `${t('playlist')} • ${pl.creatorName}` : t('playlist'),
+          cover,
+          playableTracks: plTracks
+        });
+      }
+    }
+
+    return items;
+  }, [recentContexts, albums, playlists, tracks, getAlbumCover, getTrackCover, t]);
+
   const formatArtistMonthlyPlays = (plays: number): string => {
     const isEn = appSettings?.language === 'English';
     return `${formatCompactNumber(plays, isEn)} ${t('monthlyPlays')}`;
@@ -208,54 +303,173 @@ export const Home = () => {
           <h2 className="text-2xl md:text-3xl font-bold">{getGreeting()}</h2>
       </div>
 
-      <div className={`${isLoading ? 'mb-8' : 'flex flex-col gap-4 md:grid md:grid-cols-2 lg:grid-cols-3'} animate-appear`}>
+      <div className={`${isLoading ? 'mb-8' : 'grid grid-cols-2 gap-2.5 md:grid-cols-2 lg:grid-cols-3 md:gap-4'} animate-appear`}>
         {isLoading ? (
-          <SkeletonFeatureCards count={3} />
+          <SkeletonFeatureCards count={6} />
         ) : (
           <>
         {/* Liked Songs */}
         <div 
           onClick={() => setView({ type: 'PLAYLIST', id: likedPlaylistId })}
-          className={`overflow-hidden flex items-center cursor-pointer group order-first hover-scale transition-all ${
+          className={`overflow-hidden flex items-center cursor-pointer group hover-scale transition-all ${
             isLiquidGlass
-              ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-2xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
+              ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
               : 'bg-surface/50 hover:bg-surface rounded'
           }`}
         >
-          <div className="w-16 h-16 md:w-20 md:h-20 bg-gradient-to-br from-indigo-700 to-blue-300 flex items-center justify-center shrink-0">
-            <span className="text-2xl font-bold">♥</span>
+          <div className="w-14 h-14 md:w-20 md:h-20 bg-gradient-to-br from-indigo-700 to-blue-300 flex items-center justify-center shrink-0">
+            <span className="text-xl md:text-2xl font-bold">♥</span>
           </div>
-          <span className="font-bold ml-4">{t('likedSongs')}</span>
-          <div className="ml-auto mr-4 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300">
+          <div className="flex flex-col ml-2.5 md:ml-4 min-w-0 flex-1 pr-2">
+            <span className="font-bold text-xs sm:text-sm md:text-base leading-tight line-clamp-2 md:truncate">{t('likedSongs')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const likedPl = playlists.find(p => p.id === likedPlaylistId);
+              const likedTracks = (likedPl?.tracks || [])
+                .map(tid => tracks.find(tr => tr.id === tid))
+                .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+              if (likedTracks.length > 0) {
+                playTrack(likedTracks[0], likedTracks, undefined, likedPlaylistId);
+              } else {
+                setView({ type: 'PLAYLIST', id: likedPlaylistId });
+              }
+            }}
+            className="hidden md:flex ml-auto mr-4 w-10 h-10 bg-primary rounded-full items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300 shrink-0"
+            aria-label={t('likedSongs')}
+          >
             <Play fill="black" className="text-black ml-1" />
-          </div>
+          </button>
         </div>
 
         {/* Recently Played */}
         {recentlyPlayed.length > 0 && (
             <div 
                 onClick={() => setView({ type: 'PLAYLIST', id: 'history' })}
-                className={`overflow-hidden flex items-center cursor-pointer group order-2 hover-scale transition-all ${
+                className={`overflow-hidden flex items-center cursor-pointer group hover-scale transition-all ${
                   isLiquidGlass
-                    ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-2xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
+                    ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
                     : 'bg-surface/50 hover:bg-surface rounded'
                 }`}
             >
-                <div className="w-16 h-16 md:w-20 md:h-20 bg-surface-highlight flex items-center justify-center shrink-0">
-                    <ListMusic size={32} className="text-secondary" />
+                <div className="w-14 h-14 md:w-20 md:h-20 bg-surface-highlight flex items-center justify-center shrink-0">
+                    <ListMusic size={24} className="text-secondary md:w-8 md:h-8" />
                 </div>
-                <div className="flex flex-col ml-4 overflow-hidden">
-                    <span className="font-bold">{t('recentlyPlayed')}</span>
-                    <span className="text-xs text-secondary truncate">{recentlyPlayed.length} {t('tracksLower')}</span>
+                <div className="flex flex-col ml-2.5 md:ml-4 min-w-0 flex-1 pr-2">
+                    <span className="font-bold text-xs sm:text-sm md:text-base leading-tight line-clamp-2 md:truncate">{t('recentlyPlayed')}</span>
+                    <span className="hidden md:block text-xs text-secondary truncate">{recentlyPlayed.length} {t('tracksLower')}</span>
                 </div>
-                <div className="ml-auto mr-4 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const playable = recentlyPlayed.filter(tr => !tr.isUnreleased && Boolean(tr.url));
+                    if (playable.length > 0) {
+                      playTrack(playable[0], playable);
+                    } else {
+                      setView({ type: 'PLAYLIST', id: 'history' });
+                    }
+                  }}
+                  className="hidden md:flex ml-auto mr-4 w-10 h-10 bg-primary rounded-full items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300 shrink-0"
+                  aria-label={t('recentlyPlayed')}
+                >
                     <Play fill="black" className="text-black ml-1" />
-                </div>
+                </button>
             </div>
         )}
+
+        {/* Daily Mix */}
+        {dailyMix.length > 0 && (
+          <div
+            onClick={() => setView({ type: 'PLAYLIST', id: 'daily_mix' })}
+            className={`overflow-hidden flex items-center cursor-pointer group hover-scale transition-all ${
+              isLiquidGlass
+                ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
+                : 'bg-surface/50 hover:bg-surface rounded'
+            }`}
+          >
+            <DailyMixCover
+              size="sm"
+              title={t('dailyMix')}
+              artistName={dailyMix[0]?.artist}
+              avatarUrl={(dailyMix[0]?.artist ? getArtistAvatar(dailyMix[0].artist) : undefined) || (dailyMix[0] ? getTrackCover(dailyMix[0]) : '')}
+              className="w-14 h-14 md:w-20 md:h-20 shrink-0"
+            />
+            <div className="flex flex-col ml-2.5 md:ml-4 min-w-0 flex-1 pr-2">
+              <span className="font-bold text-xs sm:text-sm md:text-base leading-tight line-clamp-2 md:truncate">{t('dailyMix')}</span>
+              <span className="hidden md:block text-xs text-secondary truncate">{dailyMix.length} {t('tracksLower')}</span>
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                playTrack(dailyMix[0], dailyMix, undefined, 'daily_mix');
+              }}
+              className="hidden md:flex ml-auto mr-4 w-10 h-10 bg-primary rounded-full items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300 shrink-0"
+              aria-label={t('dailyMix')}
+            >
+              <Play fill="black" className="text-black ml-1" />
+            </button>
+          </div>
+        )}
+
+        {/* Up to 3 recent played releases & playlists */}
+        {recentQuickItems.map(item => (
+          <div
+            key={item.key}
+            onClick={() => setView({ type: item.type, id: item.id })}
+            className={`overflow-hidden flex items-center cursor-pointer group hover-scale transition-all ${
+              isLiquidGlass
+                ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-xl max-md:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:bg-surface/50 md:hover:bg-surface md:rounded'
+                : 'bg-surface/50 hover:bg-surface rounded'
+            }`}
+          >
+            <div className="w-14 h-14 md:w-20 md:h-20 bg-surface-highlight flex items-center justify-center shrink-0 overflow-hidden">
+              {item.cover ? (
+                <img src={item.cover} alt={item.title} className="w-full h-full object-cover" />
+              ) : (
+                <ListMusic size={24} className="text-secondary md:w-8 md:h-8" />
+              )}
+            </div>
+            <div className="flex flex-col ml-2.5 md:ml-4 min-w-0 flex-1 pr-2">
+              <span className="font-bold text-xs sm:text-sm md:text-base leading-tight line-clamp-2 md:truncate">{item.title}</span>
+              <span className="hidden md:block text-xs text-secondary truncate">{item.subtitle}</span>
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (item.playableTracks.length > 0) {
+                  playTrack(
+                    item.playableTracks[0],
+                    item.playableTracks,
+                    item.type === 'ALBUM' ? item.id : undefined,
+                    item.type === 'PLAYLIST' ? item.id : undefined
+                  );
+                } else {
+                  setView({ type: item.type, id: item.id });
+                }
+              }}
+              className="hidden md:flex ml-auto mr-4 w-10 h-10 bg-primary rounded-full items-center justify-center shadow-primary-glow opacity-0 group-hover:opacity-100 transition-opacity translate-y-2 group-hover:translate-y-0 duration-300 shrink-0"
+              aria-label={item.title}
+            >
+              <Play fill="black" className="text-black ml-1" />
+            </button>
+          </div>
+        ))}
           </>
         )}
       </div>
+
+      {isLoading ? (
+        <SkeletonBlock className="mb-8 w-full aspect-[4/3] sm:aspect-auto sm:h-[260px] md:h-[280px] lg:h-[300px] rounded-2xl" />
+      ) : (
+        <div className="mt-6 mb-8 animate-appear">
+          <WrappedPromoBanner />
+        </div>
+      )}
       
       {isLoading ? (
         <div className="mb-8">

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
 import { Home, Search, Library, PlusSquare, Heart, Trash2, ListMusic, Plus, User as UserIcon, Disc } from './Icons.tsx';
 import { ViewState } from '../types.ts';
+import { SmartImage } from './SmartImage.tsx';
 
 export const Sidebar = () => {
   const { 
@@ -116,7 +117,7 @@ export const Sidebar = () => {
         >
             <div className="w-6 h-6 rounded-full bg-zinc-700 overflow-hidden flex items-center justify-center shrink-0 border border-transparent group-hover:border-white transition-colors">
                 {currentUser.avatar ? (
-                    <img src={currentUser.avatar} className="w-full h-full object-cover" alt="Avatar" />
+                    <SmartImage src={currentUser.avatar} thumbSrc={currentUser.avatarThumb} useThumb={true} className="w-full h-full object-cover" alt="Avatar" />
                 ) : (
                     <UserIcon size={12} className="text-secondary" />
                 )}
@@ -207,7 +208,9 @@ export const Sidebar = () => {
               let cover = pl.customCover;
               if (!cover && pl.tracks.length > 0) {
                   const firstTrack = tracks.find(t => t.id === pl.tracks[0]);
-                  if (firstTrack) cover = getTrackCover(firstTrack);
+                  if (firstTrack) {
+                    cover = getTrackCover(firstTrack);
+                  }
               }
 
               return (
@@ -218,7 +221,7 @@ export const Sidebar = () => {
                 >
                     <div className="w-8 h-8 bg-surface-highlight rounded overflow-hidden shrink-0 flex items-center justify-center relative">
                         {cover ? (
-                            <img src={cover} alt={pl.name} className="w-full h-full object-cover" />
+                            <SmartImage src={cover} useThumb={true} alt={pl.name} className="w-full h-full object-cover" />
                         ) : (
                             <ListMusic size={14} className="text-secondary" />
                         )}
@@ -251,7 +254,7 @@ export const Sidebar = () => {
                 >
                     <div className="w-8 h-8 bg-surface-highlight rounded overflow-hidden shrink-0 flex items-center justify-center relative">
                         {albumCover ? (
-                            <img src={albumCover} alt={album.title} className="w-full h-full object-cover" />
+                            <SmartImage src={albumCover} thumbSrc={album.coverThumbs?.[0]} useThumb={true} alt={album.title} className="w-full h-full object-cover" />
                         ) : (
                             <Disc size={14} className="text-secondary" />
                         )}
@@ -280,7 +283,7 @@ export const Sidebar = () => {
                 >
                     <div className="w-8 h-8 bg-surface-highlight rounded-full overflow-hidden shrink-0 flex items-center justify-center relative">
                         {artist.image ? (
-                            <img src={artist.image} alt={artist.name} className="w-full h-full object-cover" />
+                            <SmartImage src={artist.image} useThumb={true} alt={artist.name} className="w-full h-full object-cover" />
                         ) : (
                             <UserIcon size={14} className="text-secondary" />
                         )}

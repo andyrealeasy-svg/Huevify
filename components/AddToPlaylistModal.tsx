@@ -1,6 +1,7 @@
 import React from 'react';
 import { useStore } from '../context/StoreContext';
 import { X, ListMusic, Plus, Check } from './Icons';
+import { SmartImage } from './SmartImage.tsx';
 
 export const AddToPlaylistModal = () => {
   const { 
@@ -78,7 +79,7 @@ export const AddToPlaylistModal = () => {
                   >
                       <div className="flex items-center gap-3 overflow-hidden min-w-0">
                           <div className="w-12 h-12 bg-surface-highlight flex items-center justify-center rounded overflow-hidden shrink-0">
-                               {pl.customCover ? <img src={pl.customCover} className="w-full h-full object-cover"/> : <ListMusic className="text-secondary"/>}
+                               {pl.customCover ? <SmartImage src={pl.customCover} alt={pl.name} className="w-full h-full object-cover"/> : <ListMusic className="text-secondary"/>}
                           </div>
                           <div className="flex flex-col overflow-hidden">
                               <span className="font-bold truncate text-white">{pl.name}</span>

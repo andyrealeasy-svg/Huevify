@@ -8,6 +8,7 @@ import {
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { PlayingVisualizer } from './PlayingVisualizer.tsx';
 import { Track } from '../types.ts';
+import { SmartImage } from './SmartImage.tsx';
 
 const formatDuration = (seconds?: number) => {
   if (!seconds || isNaN(seconds)) return "0:00";
@@ -119,8 +120,10 @@ export const QueueModal: React.FC = () => {
               >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 shadow-md">
-                    <img 
-                      src={currentCover} 
+                    <SmartImage 
+                      src={currentCover}
+                      thumbSrc={currentTrack.coverThumb}
+                      useThumb={true}
                       alt={currentTrack.title} 
                       className="w-full h-full object-cover"
                     />
@@ -234,8 +237,10 @@ export const QueueModal: React.FC = () => {
                       </div>
 
                       {/* Cover Thumbnail */}
-                      <img 
-                        src={cover} 
+                      <SmartImage 
+                        src={cover}
+                        thumbSrc={track.coverThumb}
+                        useThumb={true}
                         alt={track.title} 
                         className="w-10 h-10 rounded-lg object-cover shrink-0 shadow-sm"
                       />
