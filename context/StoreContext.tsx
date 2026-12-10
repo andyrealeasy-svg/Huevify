@@ -23,6 +23,26 @@ interface ArtistStats {
 }
 
 const comparePlaylistsById = (left: Playlist, right: Playlist) => left.id.localeCompare(right.id);
+const migrateLegacyPlaylistTracks = (playlists: Playlist[], tracks: Track[]): Playlist[] => {
+  if (playlists.length === 0 || tracks.length === 0) return playlists;
+
+  const trackIdByLegacyId = new Map<string, string>();
+  tracks.forEach(track => {
+    (track.legacyIds || []).forEach(legacyId => trackIdByLegacyId.set(legacyId, track.id));
+  });
+  if (trackIdByLegacyId.size === 0) return playlists;
+
+  return playlists.map(playlist => {
+    const migratedTrackIds = Array.from(new Set(playlist.tracks.map(id => trackIdByLegacyId.get(id) || id)));
+    if (
+      migratedTrackIds.length === playlist.tracks.length &&
+      migratedTrackIds.every((id, index) => id === playlist.tracks[index])
+    ) {
+      return playlist;
+    }
+    return { ...playlist, tracks: migratedTrackIds };
+  });
+};
 const MONTHLY_PLAY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MONTHLY_PLAY_CACHE_KEY = 'huevify_monthly_track_plays_v2';
 const MONTHLY_PLAY_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -1153,42 +1173,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   tracksRef.current = tracks;
 
   useEffect(() => {
-    if (tracks.length === 0 || playlists.length === 0) return;
-
-    const trackIdByLegacyId = new Map<string, string>();
-    tracks.forEach(track => {
-      (track.legacyIds || []).forEach(legacyId => trackIdByLegacyId.set(legacyId, track.id));
-    });
-    if (trackIdByLegacyId.size === 0) return;
-
-    let changed = false;
-    const migratedPlaylists = playlists.map(playlist => {
-      const migratedTrackIds = Array.from(new Set(playlist.tracks.map(id => {
-        const currentId = trackIdByLegacyId.get(id);
-        if (currentId && currentId !== id) changed = true;
-        return currentId || id;
-      })));
-      if (migratedTrackIds.length !== playlist.tracks.length) changed = true;
-      return migratedTrackIds.length === playlist.tracks.length &&
-        migratedTrackIds.every((id, index) => id === playlist.tracks[index])
-        ? playlist
-        : { ...playlist, tracks: migratedTrackIds };
-    });
-
-    if (!changed) return;
+    const migratedPlaylists = migrateLegacyPlaylistTracks(playlists, tracks);
+    if (samePlaylistList(playlists, migratedPlaylists)) return;
 
     setPlaylists(migratedPlaylists);
     StorageService.save('huevify_playlists', migratedPlaylists);
 
     const likedId = currentUser ? `liked_${currentUser.id}` : 'liked';
     const likedPlaylist = migratedPlaylists.find(playlist => playlist.id === likedId);
-    if (currentUser && likedPlaylist) {
+    const changedPlaylists = migratedPlaylists.filter((playlist, index) => playlist !== playlists[index]);
+    if (currentUser && likedPlaylist && changedPlaylists.some(playlist => playlist.id === likedId)) {
       StorageService.save(`huevify_liked_${currentUser.id}`, likedPlaylist.tracks);
       if (isSupabaseConfigured()) {
         SupabaseService.savePlaylist(likedPlaylist).catch(e => console.warn('Supabase migrated liked playlist sync error:', e));
         SupabaseService.saveUserPreferences(currentUser.id, { likedTracks: likedPlaylist.tracks })
           .catch(e => console.warn('Supabase migrated liked tracks sync error:', e));
       }
+    }
+
+    if (currentUser && isSupabaseConfigured()) {
+      changedPlaylists
+        .filter(playlist => playlist.id !== likedId && playlist.ownerId === currentUser.id)
+        .forEach(playlist => {
+          SupabaseService.savePlaylist(playlist).catch(e => console.warn('Supabase migrated playlist sync error:', e));
+        });
     }
   }, [tracks, playlists, currentUser]);
 
@@ -1224,8 +1232,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         playlistReloadQueued.current = false;
         const freshPlaylists = await SupabaseService.fetchPlaylists();
         if (freshPlaylists) {
+          const normalizedPlaylists = migrateLegacyPlaylistTracks(freshPlaylists, tracksRef.current);
           const previousById = new Map(playlistsRef.current.map(playlist => [playlist.id, playlist]));
-          const reconciledPlaylists = freshPlaylists.map(playlist => {
+          const reconciledPlaylists = normalizedPlaylists.map(playlist => {
             const previous = previousById.get(playlist.id);
             if (!previous?.tracks.length || playlist.tracks.length > 0) return playlist;
 
@@ -1332,7 +1341,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                           return StorageService.load<Playlist[]>('huevify_playlists', []);
                       }
                   })();
-              setPlaylistsIfChanged(nextPlaylists);
+                  setPlaylistsIfChanged(migrateLegacyPlaylistTracks(nextPlaylists, tracksRef.current));
           }
           if (type === 'TRACKS_UPDATE') {
               const requests = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []);
@@ -1382,7 +1391,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               if (e.newValue) {
                   try {
                       const updatedPlaylists = JSON.parse(e.newValue);
-                      if (Array.isArray(updatedPlaylists)) setPlaylistsIfChanged(updatedPlaylists);
+                      if (Array.isArray(updatedPlaylists)) {
+                          setPlaylistsIfChanged(migrateLegacyPlaylistTracks(updatedPlaylists, tracksRef.current));
+                      }
                   } catch (error) {
                       console.warn('Failed to read playlists from another tab:', error);
                   }
@@ -2271,12 +2282,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // --- Load User-Specific Data when currentUser changes ---
   useEffect(() => {
-      // Re-ensure playlists contain current user's liked playlist
-      setPlaylists(prev => {
-          const stored = StorageService.load<Playlist[]>('huevify_playlists', prev);
-          return ensureUserLikedPlaylist(stored);
-      });
-
       if (currentUser) {
           try {
               // Load Settings per user
@@ -3793,8 +3798,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             StorageService.save('huevify_playlists', allPlaylists);
         }
     }
-    setPlaylists(allPlaylists);
-  }, [currentUser]); 
+    setPlaylistsIfChanged(allPlaylists);
+  }, [currentUser?.id]);
 
   // --- Settings Methods ---
   const updateSettings = (newSettings: Partial<AppSettings>) => {
