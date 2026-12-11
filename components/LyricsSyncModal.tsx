@@ -37,6 +37,7 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
   
   // Audio state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingSyncAutoPlayRef = useRef(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(track.duration || 180);
@@ -71,6 +72,11 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
     const audio = audioRef.current;
     if (!audio) return;
 
+    if (!isOpen || mode !== 'sync') {
+      audio.pause();
+      return;
+    }
+
     const handleTimeUpdate = () => {
       setCurrentTime(audio.currentTime);
     };
@@ -96,13 +102,21 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('error', handleError);
 
+    if (pendingSyncAutoPlayRef.current && track.fileUrl) {
+      pendingSyncAutoPlayRef.current = false;
+      try {
+        audio.currentTime = 0;
+      } catch {}
+      audio.play().then(() => setIsPlaying(true)).catch(() => {});
+    }
+
     return () => {
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('error', handleError);
     };
-  }, [mode, track.fileUrl]);
+  }, [isOpen, mode, track.fileUrl]);
 
   // Clean raw text and prepare for sync
   const startSync = () => {
@@ -165,13 +179,8 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
     // Find first unsynced line or start from 0
     const firstUnsynced = newLines.findIndex(l => l.time === undefined);
     setCurrentLineIndex(firstUnsynced !== -1 ? firstUnsynced : 0);
+    pendingSyncAutoPlayRef.current = Boolean(track.fileUrl);
     setMode('sync');
-
-    // Auto-start audio if available
-    if (audioRef.current && track.fileUrl) {
-      audioRef.current.currentTime = 0;
-      audioRef.current.play().then(() => setIsPlaying(true)).catch(() => {});
-    }
   };
 
   // Toggle Audio Play / Pause
@@ -305,12 +314,12 @@ export const LyricsSyncModal: React.FC<LyricsSyncModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[120] bg-black/95 backdrop-blur-xl flex flex-col justify-between animate-fade-in text-white select-none">
-      {/* Hidden HTML5 Audio Element */}
-      {hasAudio && (
+      {/* Hidden HTML5 Audio Element (loaded lazily only when entering sync mode) */}
+      {hasAudio && mode === 'sync' && (
         <audio 
           ref={audioRef} 
           src={track.fileUrl} 
-          preload="auto"
+          preload="none"
         />
       )}
 
