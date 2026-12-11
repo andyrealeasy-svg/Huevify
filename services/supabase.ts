@@ -2872,12 +2872,16 @@ return null;
       });
 
       if (touched) {
-        const { error: updErr } = await supabase
+        const { data: updData, error: updErr } = await supabase
           .from('releases')
           .update({ tracks: nextTracks })
-          .eq('id', rel.id);
+          .eq('id', rel.id)
+          .select('id');
         if (updErr) {
           throw new Error(`Ошибка обновления релиза ${rel.id}: ${updErr.message}`);
+        }
+        if (!updData || updData.length === 0) {
+          throw new Error(`Релиз ${rel.id} не обновился в БД — старый файл не удалён`);
         }
         updatedReleaseIds.push(rel.id);
       }
@@ -2901,12 +2905,16 @@ return null;
       });
 
       if (touched) {
-        const { error: updErr } = await supabase
+        const { data: updData, error: updErr } = await supabase
           .from('release_drafts')
           .update({ tracks: nextTracks })
-          .eq('id', draft.id);
+          .eq('id', draft.id)
+          .select('id');
         if (updErr) {
           throw new Error(`Ошибка обновления черновика ${draft.id}: ${updErr.message}`);
+        }
+        if (!updData || updData.length === 0) {
+          throw new Error(`Черновик ${draft.id} не обновился в БД — старый файл не удалён`);
         }
         updatedDraftIds.push(draft.id);
       }

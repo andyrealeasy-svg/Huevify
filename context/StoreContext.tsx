@@ -1214,6 +1214,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const crossfadeTriggeredRef = useRef(false);
   const pendingTrackLoadTimerRef = useRef<number | null>(null);
   const lastNetworkAudioLoadAtRef = useRef(0);
+  const audioRetryCountRef = useRef<{ A: number; B: number }>({ A: 0, B: 0 });
+  const audioRetryTimerRef = useRef<{ A: number | null; B: number | null }>({ A: null, B: null });
   const cumulativeTimeRef = useRef(0);
   const lastTimeRef = useRef(0);
   const tracksRef = useRef<Track[]>(tracks);
@@ -1262,6 +1264,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const getActiveAudio = () => activeChannelRef.current === 'A' ? audioRefA.current : audioRefB.current;
   const getInactiveAudio = () => activeChannelRef.current === 'A' ? audioRefB.current : audioRefA.current;
+  const clearAudioRetry = (channel?: 'A' | 'B') => {
+    const channels: ('A' | 'B')[] = channel ? [channel] : ['A', 'B'];
+    channels.forEach(ch => {
+      if (audioRetryTimerRef.current[ch] !== null) {
+        clearTimeout(audioRetryTimerRef.current[ch]!);
+        audioRetryTimerRef.current[ch] = null;
+      }
+      audioRetryCountRef.current[ch] = 0;
+    });
+  };
 
   const showNotification = (message: string, type: 'error' | 'success' | 'info' = 'info') => {
       const id = Date.now().toString();
@@ -4201,6 +4213,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         clearInterval(crossfadeIntervalRef.current);
         crossfadeIntervalRef.current = null;
       }
+      clearAudioRetry();
       audioRefA.current.pause();
       audioRefA.current.preload = 'none';
       audioRefA.current.removeAttribute('src');
@@ -5007,13 +5020,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       else { 
           setIsPlaying(false); 
           audio.pause(); 
+          audio.preload = 'none';
       }
     };
 
     const handleLoadedMetadata = (audio: HTMLAudioElement, channel: 'A' | 'B') => {
+      audioRetryCountRef.current[channel] = 0;
       if (activeChannelRef.current === channel && Number.isFinite(audio.duration) && audio.duration > 0) {
           setDuration(audio.duration);
       }
+    };
+
+    const handleAudioError = (audio: HTMLAudioElement, channel: 'A' | 'B') => {
+      if (activeChannelRef.current !== channel) return;
+      const rawSrcAttr = audio.getAttribute('src') || '';
+      if (!rawSrcAttr) return;
+
+      const mediaErr = audio.error;
+      if (mediaErr?.code === 1) {
+        // MEDIA_ERR_ABORTED: expected when switching tracks or pausing mid-load
+        return;
+      }
+
+      const trackSnapshot = currentTrackRef.current;
+      const trackUrl = (trackSnapshot?.url || rawSrcAttr).trim();
+      const canBoundedRetry =
+        audioRetryCountRef.current[channel] < 1 &&
+        trackUrl.startsWith('http') &&
+        (mediaErr?.code === 2 || (mediaErr?.code === 4 && trackUrl.includes('filebase.io')));
+
+      if (canBoundedRetry && trackSnapshot?.id) {
+        audioRetryCountRef.current[channel] = 1;
+        if (audioRetryTimerRef.current[channel] !== null) {
+          clearTimeout(audioRetryTimerRef.current[channel]!);
+        }
+        const delayMs = mediaErr?.code === 4 ? 900 : 600;
+        audioRetryTimerRef.current[channel] = window.setTimeout(() => {
+          audioRetryTimerRef.current[channel] = null;
+          if (activeChannelRef.current !== channel) return;
+          if (currentTrackRef.current?.id !== trackSnapshot.id || !trackSnapshot.url) return;
+          audio.preload = 'metadata';
+          audio.src = trackSnapshot.url;
+          lastNetworkAudioLoadAtRef.current = Date.now();
+          playAudioSafe(audio);
+        }, delayMs);
+        return;
+      }
+
+      audio.preload = 'none';
+      setIsPlaying(false);
+      showNotification("Не удалось воспроизвести трек. Проверьте соединение или попробуйте позже.", "error");
     };
 
     const audioA = audioRefA.current;
@@ -5022,27 +5078,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const onTimeUpdateA = () => handleTimeUpdate(audioA, 'A');
     const onEndedA = () => handleEnded(audioA, 'A');
     const onMetadataA = () => handleLoadedMetadata(audioA, 'A');
+    const onErrorA = () => handleAudioError(audioA, 'A');
 
     const onTimeUpdateB = () => handleTimeUpdate(audioB, 'B');
     const onEndedB = () => handleEnded(audioB, 'B');
     const onMetadataB = () => handleLoadedMetadata(audioB, 'B');
+    const onErrorB = () => handleAudioError(audioB, 'B');
 
     audioA.addEventListener('timeupdate', onTimeUpdateA);
     audioA.addEventListener('ended', onEndedA);
     audioA.addEventListener('loadedmetadata', onMetadataA);
+    audioA.addEventListener('error', onErrorA);
 
     audioB.addEventListener('timeupdate', onTimeUpdateB);
     audioB.addEventListener('ended', onEndedB);
     audioB.addEventListener('loadedmetadata', onMetadataB);
+    audioB.addEventListener('error', onErrorB);
 
     return () => {
+      clearAudioRetry();
       audioA.removeEventListener('timeupdate', onTimeUpdateA);
       audioA.removeEventListener('ended', onEndedA);
       audioA.removeEventListener('loadedmetadata', onMetadataA);
+      audioA.removeEventListener('error', onErrorA);
 
       audioB.removeEventListener('timeupdate', onTimeUpdateB);
       audioB.removeEventListener('ended', onEndedB);
       audioB.removeEventListener('loadedmetadata', onMetadataB);
+      audioB.removeEventListener('error', onErrorB);
     };
   }, []);
 
@@ -5363,13 +5426,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return audio.readyState >= 1 || audio.networkState === 2;
     };
 
-    const assignTrackSrcIfNeeded = (audio: HTMLAudioElement, rawUrl: string): boolean => {
+    const assignTrackSrcIfNeeded = (audio: HTMLAudioElement, rawUrl: string, channel: 'A' | 'B'): boolean => {
       const targetUrl = normalizeAudioUrl(rawUrl);
       if (!targetUrl) return false;
+      clearAudioRetry(channel);
       if (isChannelReusableForUrl(audio, targetUrl)) {
+        audio.preload = 'metadata';
         return false; // Already loaded or loading in-place; do NOT reassign src or call load()
       }
-      audio.preload = 'auto';
+      audio.preload = 'metadata';
       audio.src = rawUrl;
       lastNetworkAudioLoadAtRef.current = Date.now();
       return true;
@@ -5420,11 +5485,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Crossfade playback between dual channels
       if (allowCrossfade && crossfadeSec > 0 && curActiveAudio.src && !curActiveAudio.paused) {
         const outgoingAudio = curActiveAudio;
-        const nextChannel = currentActiveChannel === 'A' ? 'B' : 'A';
+        const nextChannel: 'A' | 'B' = currentActiveChannel === 'A' ? 'B' : 'A';
         activeChannelRef.current = nextChannel;
         const incomingAudio = nextChannel === 'A' ? audioRefA.current : audioRefB.current;
 
-        assignTrackSrcIfNeeded(incomingAudio, targetTrack.url);
+        assignTrackSrcIfNeeded(incomingAudio, targetTrack.url, nextChannel);
         try {
           incomingAudio.currentTime = 0;
         } catch {}
@@ -5451,6 +5516,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }
             try {
               outgoingAudio.pause();
+              outgoingAudio.preload = 'none';
               outgoingAudio.currentTime = 0;
               // Keep outgoingAudio.src intact so skipping back/replaying uses in-memory buffer
               incomingAudio.volume = targetVol;
@@ -5462,10 +5528,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       // 1) Active channel already holds this exact URL (e.g., replay after stop/end or duplicate entry)
       if (isChannelReusableForUrl(curActiveAudio, normalizedTargetUrl)) {
+        clearAudioRetry(currentActiveChannel);
         try {
           curInactiveAudio.pause();
+          curInactiveAudio.preload = 'none';
           curInactiveAudio.currentTime = 0;
         } catch {}
+        curActiveAudio.preload = 'metadata';
         curActiveAudio.volume = targetVol;
         try {
           curActiveAudio.currentTime = 0;
@@ -5479,11 +5548,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       // 2) Inactive channel already holds this exact URL (e.g., Track A -> Track B -> back to Track A!)
       if (isChannelReusableForUrl(curInactiveAudio, normalizedTargetUrl)) {
+        const nextChannel: 'A' | 'B' = currentActiveChannel === 'A' ? 'B' : 'A';
+        clearAudioRetry(nextChannel);
         try {
           curActiveAudio.pause();
+          curActiveAudio.preload = 'none';
           curActiveAudio.currentTime = 0;
         } catch {}
-        activeChannelRef.current = currentActiveChannel === 'A' ? 'B' : 'A';
+        activeChannelRef.current = nextChannel;
+        curInactiveAudio.preload = 'metadata';
         curInactiveAudio.volume = targetVol;
         try {
           curInactiveAudio.currentTime = 0;
@@ -5497,18 +5570,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       // 3) New URL: if active channel holds a loaded track, preserve it in the inactive slot and load on the other channel
       const shouldSwapChannelsToPreserveBuffer = curActiveAudio.readyState >= 1 && !curActiveAudio.error;
+      let targetChannel: 'A' | 'B' = currentActiveChannel;
       let targetAudio = curActiveAudio;
       if (shouldSwapChannelsToPreserveBuffer) {
         try {
           curActiveAudio.pause();
+          curActiveAudio.preload = 'none';
           curActiveAudio.currentTime = 0;
         } catch {}
-        const nextChannel = currentActiveChannel === 'A' ? 'B' : 'A';
-        activeChannelRef.current = nextChannel;
-        targetAudio = nextChannel === 'A' ? audioRefA.current : audioRefB.current;
+        targetChannel = currentActiveChannel === 'A' ? 'B' : 'A';
+        activeChannelRef.current = targetChannel;
+        targetAudio = targetChannel === 'A' ? audioRefA.current : audioRefB.current;
       } else {
         try {
           curInactiveAudio.pause();
+          curInactiveAudio.preload = 'none';
         } catch {}
       }
 
@@ -5516,7 +5592,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         targetAudio.pause();
       } catch {}
 
-      assignTrackSrcIfNeeded(targetAudio, targetTrack.url);
+      assignTrackSrcIfNeeded(targetAudio, targetTrack.url, targetChannel);
       targetAudio.volume = targetVol;
       try {
         targetAudio.currentTime = 0;
@@ -5532,9 +5608,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const msSinceLastLoad = Date.now() - lastNetworkAudioLoadAtRef.current;
     // Debounce rapid consecutive skips (<350ms apart) so skipped tracks don't fire aborted Range 0- requests
     if (!alreadyBufferedInMemory && msSinceLastLoad < 350 && !(isPlaying && crossfadeSec > 0)) {
+      clearAudioRetry();
       try {
         audioRefA.current.pause();
+        audioRefA.current.preload = 'none';
         audioRefB.current.pause();
+        audioRefB.current.preload = 'none';
       } catch {}
       setIsPlaying(true);
       pendingTrackLoadTimerRef.current = window.setTimeout(() => {
@@ -5548,19 +5627,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const togglePlay = () => {
+    const activeChannel = activeChannelRef.current;
     const activeAudio = getActiveAudio();
     if (pendingTrackLoadTimerRef.current) {
       clearTimeout(pendingTrackLoadTimerRef.current);
       pendingTrackLoadTimerRef.current = null;
       if (isPlaying) {
         audioRefA.current.pause();
+        audioRefA.current.preload = 'none';
         audioRefB.current.pause();
+        audioRefB.current.preload = 'none';
         setIsPlaying(false);
         return;
       }
     }
 
     if (activeAudio.paused) {
+      activeAudio.preload = 'metadata';
       if (currentTrack?.url) {
         const expectedSrc = (() => {
           try { return new URL(currentTrack.url.trim(), window.location.href).href; } catch { return currentTrack.url.trim(); }
@@ -5570,12 +5653,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (!raw) return '';
           try { return new URL(raw.trim(), window.location.href).href; } catch { return raw.trim(); }
         })();
-        if (currentSrc !== expectedSrc) {
-          activeAudio.preload = 'auto';
+        if (currentSrc !== expectedSrc || Boolean(activeAudio.error)) {
+          clearAudioRetry(activeChannel);
           activeAudio.src = currentTrack.url;
           activeAudio.volume = toAudioVolume(volume);
           try { activeAudio.currentTime = 0; } catch {}
           lastNetworkAudioLoadAtRef.current = Date.now();
+        } else if (activeAudio.ended) {
+          try { activeAudio.currentTime = 0; } catch {}
         }
       }
       playAudioSafe(activeAudio); 
@@ -5584,8 +5669,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         clearInterval(crossfadeIntervalRef.current);
         crossfadeIntervalRef.current = null;
       }
+      clearAudioRetry();
       audioRefA.current.pause();
+      audioRefA.current.preload = 'none';
       audioRefB.current.pause();
+      audioRefB.current.preload = 'none';
       setIsPlaying(false); 
     }
   };

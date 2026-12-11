@@ -1001,6 +1001,7 @@ export const ArtistHub = () => {
           }
 
           const audio = new Audio();
+          audio.preload = 'metadata';
           let cleaned = false;
 
           const cleanup = () => {
@@ -2410,6 +2411,9 @@ export const ArtistHub = () => {
           setCompPhase('done');
 
           if (totalBeforeList.length > 0) {
+              const urlMap = new Map(totalBeforeList.map(r => [r.oldUrl, r.newUrl]));
+              setCurrentTrack(prev => (prev && prev.url && urlMap.has(prev.url) ? { ...prev, url: urlMap.get(prev.url)! } : prev));
+              reloadArtistAndModerationData?.().catch(() => {});
               const totalSaved = totalBeforeList.reduce((acc, r) => acc + r.savedBytes, 0);
               showNotification(
                   `Сжато треков: ${totalBeforeList.length} (сэкономлено ${formatBytesMb(totalSaved)})`,
