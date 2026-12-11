@@ -1107,8 +1107,20 @@ return Boolean(data);
           .from('user_preferences')
           .select('user_id, liked_tracks, liked_album_ids, followed_artists, recently_played, settings')
           .eq('user_id', userId)
-          .single();
-        if (error || !data) return null;
+          .maybeSingle();
+        if (error) {
+          console.warn('Supabase fetchUserPreferences error:', error.message);
+          return null;
+        }
+        if (!data) {
+          return {
+            likedAlbumIds: [],
+            followedArtists: [],
+            recentlyPlayed: [],
+            settings: null,
+            likedTracks: []
+          };
+        }
         return {
           likedAlbumIds: data.liked_album_ids || [],
           followedArtists: data.followed_artists || [],
@@ -1139,7 +1151,17 @@ return Boolean(data);
       if (prefs.likedAlbumIds !== undefined) row.liked_album_ids = prefs.likedAlbumIds;
       if (prefs.followedArtists !== undefined) row.followed_artists = prefs.followedArtists;
       if (prefs.recentlyPlayed !== undefined) row.recently_played = prefs.recentlyPlayed;
-      if (prefs.settings !== undefined) row.settings = prefs.settings;
+      if (prefs.settings !== undefined) {
+        const { data: existingRow } = await supabase
+          .from('user_preferences')
+          .select('settings')
+          .eq('user_id', userId)
+          .maybeSingle();
+        row.settings = {
+          ...(existingRow?.settings && typeof existingRow.settings === 'object' ? existingRow.settings : {}),
+          ...prefs.settings
+        };
+      }
 
       if (prefs.likedTracks !== undefined) {
         row.liked_tracks = prefs.likedTracks;
@@ -1150,7 +1172,16 @@ return Boolean(data);
       // If liked_tracks column does not exist in schema cache (PGRST204), fallback to storing in settings.liked_tracks
       if (error && error.code === 'PGRST204' && row.liked_tracks !== undefined) {
         delete row.liked_tracks;
-        row.settings = { ...(row.settings || {}), liked_tracks: prefs.likedTracks };
+        let baseSettings = row.settings;
+        if (!baseSettings) {
+          const { data: existingRow } = await supabase
+            .from('user_preferences')
+            .select('settings')
+            .eq('user_id', userId)
+            .maybeSingle();
+          baseSettings = existingRow?.settings && typeof existingRow.settings === 'object' ? existingRow.settings : {};
+        }
+        row.settings = { ...baseSettings, liked_tracks: prefs.likedTracks };
         const retry = await supabase.from('user_preferences').upsert(row, { onConflict: 'user_id' });
         error = retry.error;
       }
@@ -1162,6 +1193,68 @@ return Boolean(data);
       return true;
     } catch (e) {
       console.warn('Supabase saveUserPreferences failed:', e);
+      return false;
+    }
+  },
+
+  async saveUserDailyMix(userId: string, dateKey: string, trackIds: string[]): Promise<boolean> {
+    if (!supabase || !userId || !dateKey || !Array.isArray(trackIds) || trackIds.length === 0) return false;
+    try {
+      const { data: existingRow } = await supabase
+        .from('user_preferences')
+        .select('settings')
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      const prevSettings =
+        existingRow?.settings && typeof existingRow.settings === 'object'
+          ? existingRow.settings
+          : {};
+      const prevDailyMixes =
+        prevSettings.dailyMixes && typeof prevSettings.dailyMixes === 'object'
+          ? { ...prevSettings.dailyMixes }
+          : {};
+
+      const entry = {
+        dateKey,
+        trackIds,
+        version: 2,
+        updatedAt: Date.now()
+      };
+      prevDailyMixes[dateKey] = entry;
+
+      // Retain only the 3 most recent date keys to keep settings compact
+      const keptKeys = Object.keys(prevDailyMixes)
+        .sort()
+        .reverse()
+        .slice(0, 3);
+      const prunedDailyMixes: Record<string, any> = {};
+      keptKeys.forEach(k => {
+        prunedDailyMixes[k] = prevDailyMixes[k];
+      });
+
+      const nextSettings = {
+        ...prevSettings,
+        dailyMix: entry,
+        dailyMixes: prunedDailyMixes
+      };
+
+      const { error } = await supabase.from('user_preferences').upsert(
+        {
+          user_id: userId,
+          settings: nextSettings,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: 'user_id' }
+      );
+
+      if (error) {
+        console.warn('Supabase saveUserDailyMix error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase saveUserDailyMix failed:', e);
       return false;
     }
   },
@@ -1360,10 +1453,10 @@ return Boolean(data);
 async fetchUserListeningHistory(
 userId: string,
 sinceISO: string,
-limit: number = 500
+limit: number = 1000
 ): Promise<Array<{ trackId: string; timestamp: number }> | null> {
 if (!supabase || !userId) return null;
-return dedupeRequest(`user_history:${userId}:${limit}`, async () => {
+return dedupeRequest(`user_history:${userId}:${sinceISO}:${limit}`, async () => {
 try {
 const { data, error } = await supabase
   .from('track_play_logs')

@@ -17,7 +17,7 @@ import { LyricsSyncModal } from './LyricsSyncModal.tsx';
 import { ArtistVerificationModal } from './ArtistVerificationModal.tsx';
 import { SmartImage } from './SmartImage.tsx';
 import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
-import { formatNumericReleaseDate, formatReleaseDateDisplay, extractReleaseDateParts, getReleaseTimestamp } from '../utils/dateUtils.ts';
+import { formatNumericReleaseDate, formatReleaseDateDisplay, extractReleaseDateParts, getReleaseTimestamp, getGlobalNowMs } from '../utils/dateUtils.ts';
 
 type HubView = 'AUTH' | 'ARTIST_DASH' | 'MOD_DASH' | 'DISTRIBUTION' | 'PROFILE_EDIT' | 'ARTIST_PICK' | 'MOD_CREDENTIALS' | 'MOD_ALL_RELEASES' | 'MOD_SETTINGS' | 'MOD_ALL_TRACKS';
 
@@ -5661,7 +5661,7 @@ export const ArtistHub = () => {
 
       const isApprovedOrLive = selectedRelease.status === 'LIVE' || selectedRelease.status === 'APPROVED';
       const isReleaseOut = selectedRelease.status === 'LIVE' || 
-          Boolean(selectedRelease.releaseDate && getReleaseTimestamp(selectedRelease.releaseDate, selectedRelease.releaseTime) <= Date.now());
+          Boolean(selectedRelease.releaseDate && getReleaseTimestamp(selectedRelease.releaseDate, selectedRelease.releaseTime) <= getGlobalNowMs());
 
       return (
           <div className="fixed inset-0 bg-black/85 backdrop-blur-md z-[250] flex items-end sm:items-center justify-center p-0 sm:p-4 md:p-6 animate-fade-in" onClick={() => setSelectedRelease(null)}>
@@ -6061,7 +6061,10 @@ export const ArtistHub = () => {
     };
 
     const formattedReleaseDate = formatDisplayDate(releaseDateObj, release.releaseDate);
-    const isFutureDate = Boolean(releaseDateObj && releaseDateObj.getTime() > Date.now());
+    const releaseTargetTimestamp = getReleaseTimestamp(release.releaseDate, release.releaseTime);
+    const isFutureDate = !isNaN(releaseTargetTimestamp)
+      ? releaseTargetTimestamp > getGlobalNowMs()
+      : Boolean(releaseDateObj && releaseDateObj.getTime() > getGlobalNowMs());
     const isUnreleased = release.status !== 'LIVE' || isFutureDate;
 
     // 1. Release release time determination (every 24h updates at this exact time)

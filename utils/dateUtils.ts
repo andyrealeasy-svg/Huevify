@@ -111,15 +111,25 @@ export function getReleaseTimestamp(dateString?: string, time = '00:00'): number
   const str = String(dateString).trim();
   if (!str) return NaN;
 
-  // Existing releases store the complete release instant in an ISO timestamp.
-  if (!/T00:00:00(?:\.000)?(?:Z|\+00:00)$/i.test(str) && /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+  const rawTime = String(time || '00:00').trim();
+  const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})/);
+  const normalizedTime = timeMatch
+    ? `${timeMatch[1].padStart(2, '0')}:${timeMatch[2]}`
+    : '00:00';
+  const hasExplicitCustomTime = normalizedTime !== '00:00';
+
+  // Existing releases may store the complete release instant in an ISO timestamp.
+  if (
+    !hasExplicitCustomTime &&
+    !/T00:00:00(?:\.000)?(?:Z|\+00:00)$/i.test(str) &&
+    /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(str)
+  ) {
     return new Date(str).getTime();
   }
 
   const parts = extractReleaseDateParts(str);
   if (!parts) return NaN;
   const date = `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
-  const normalizedTime = /^\d{2}:\d{2}$/.test(time) ? time : '00:00';
   return new Date(`${date}T${normalizedTime}:00+03:00`).getTime();
 }
 
@@ -191,11 +201,157 @@ export function getLocalDateKey(now: number = Date.now()): string {
 }
 
 /**
+ * Returns the timestamp (ms) of 00:00:00.000 in the user's local timezone
+ * for a given YYYY-MM-DD date key or timestamp.
+ */
+export function getLocalDayStartMs(dateKeyOrNow: string | number = Date.now()): number {
+  if (typeof dateKeyOrNow === 'string') {
+    const match = dateKeyOrNow.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      const year = parseInt(match[1], 10);
+      const month = parseInt(match[2], 10);
+      const day = parseInt(match[3], 10);
+      return new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+    }
+  }
+  const date = new Date(typeof dateKeyOrNow === 'number' ? dateKeyOrNow : Date.now());
+  date.setHours(0, 0, 0, 0);
+  return date.getTime();
+}
+
+/**
  * Returns the timestamp (ms) of the next 00:00:00.000 in the user's local timezone.
  */
 export function getNextLocalMidnightMs(now: number = Date.now()): number {
   const date = new Date(now);
   date.setHours(24, 0, 0, 0);
   return date.getTime();
+}
+
+// --- Global Network Time Anchor (immune to device clock tampering) ---
+let anchorServerUtcMs: number | null = null;
+let anchorPerfMs = 0;
+let lastSyncAttemptPerfMs = 0;
+let inFlightTimeSync: Promise<boolean> | null = null;
+const globalTimeListeners = new Set<() => void>();
+
+const getMonotonicNow = (): number => {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+};
+
+const setGlobalTimeAnchor = (serverUtcMs: number, rttMs: number) => {
+  const perfNow = getMonotonicNow();
+  anchorServerUtcMs = serverUtcMs + Math.max(0, Math.min(2000, rttMs)) / 2;
+  anchorPerfMs = perfNow;
+  globalTimeListeners.forEach(listener => {
+    try {
+      listener();
+    } catch {
+      // ignore subscriber error
+    }
+  });
+};
+
+export function isGlobalTimeSynced(): boolean {
+  return anchorServerUtcMs !== null;
+}
+
+export function getGlobalNowMs(): number {
+  if (anchorServerUtcMs !== null) {
+    return Math.round(anchorServerUtcMs + (getMonotonicNow() - anchorPerfMs));
+  }
+  return Date.now();
+}
+
+export function subscribeGlobalTimeSync(listener: () => void): () => void {
+  globalTimeListeners.add(listener);
+  return () => {
+    globalTimeListeners.delete(listener);
+  };
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller ? controller.signal : undefined
+    });
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+export async function syncGlobalServerTime(timeoutMs: number = 1500, force: boolean = false): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return false;
+
+  const nowPerf = getMonotonicNow();
+  if (!force && anchorServerUtcMs !== null && nowPerf - lastSyncAttemptPerfMs < 60_000) {
+    return true;
+  }
+  if (inFlightTimeSync) return inFlightTimeSync;
+
+  lastSyncAttemptPerfMs = nowPerf;
+  inFlightTimeSync = (async () => {
+    // 1. Primary: Cloudflare edge trace (CORS-enabled, independent of both device clock & localhost)
+    try {
+      const startPerf = getMonotonicNow();
+      const res = await fetchWithTimeout(
+        `https://cloudflare.com/cdn-cgi/trace`,
+        { method: 'GET', cache: 'no-store' },
+        timeoutMs
+      );
+      if (res.ok) {
+        const text = await res.text();
+        const match = text.match(/(?:^|\n)ts=([0-9]+(?:\.[0-9]+)?)/);
+        if (match) {
+          const tsMs = Math.round(parseFloat(match[1]) * 1000);
+          if (Number.isFinite(tsMs) && tsMs > 1700000000000) {
+            setGlobalTimeAnchor(tsMs, getMonotonicNow() - startPerf);
+            return true;
+          }
+        }
+      }
+    } catch {
+      // fall through to same-origin server header
+    }
+
+    // 2. Fallback: Same-origin HTTP Date header (reliable on deployed Cloud Run / CDN / prod servers)
+    try {
+      if (window.location.origin.startsWith('http')) {
+        const startPerf = getMonotonicNow();
+        const res = await fetchWithTimeout(
+          `${window.location.origin}/?_gtime=${Math.floor(startPerf)}`,
+          { method: 'HEAD', cache: 'no-store' },
+          timeoutMs
+        );
+        const dateHeader = res.headers.get('date');
+        if (dateHeader) {
+          const parsedMs = Date.parse(dateHeader);
+          if (Number.isFinite(parsedMs) && parsedMs > 1700000000000) {
+            setGlobalTimeAnchor(parsedMs, getMonotonicNow() - startPerf);
+            return true;
+          }
+        }
+      }
+    } catch {
+      // offline or unreachable
+    }
+
+    return anchorServerUtcMs !== null;
+  })().finally(() => {
+    inFlightTimeSync = null;
+  });
+
+  return inFlightTimeSync;
+}
+
+// Kick off initial global time sync immediately on module load
+if (typeof window !== 'undefined') {
+  void syncGlobalServerTime(1500, true);
 }
 

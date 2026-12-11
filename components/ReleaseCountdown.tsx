@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Clock, Play } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { getReleaseTimestamp } from '../utils/dateUtils';
+import { getReleaseTimestamp, getGlobalNowMs, subscribeGlobalTimeSync } from '../utils/dateUtils';
 
 interface ReleaseCountdownProps {
   targetDate: string;
@@ -43,7 +43,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
         return { days: 0, hours: 0, minutes: 0, seconds: 0, isPast: true };
       }
 
-      const now = Date.now();
+      const now = getGlobalNowMs();
       const diff = targetTimestamp - now;
 
       if (diff <= 0) {
@@ -68,8 +68,14 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
     const interval = setInterval(() => {
       setTime(calculateTimeRemaining());
     }, 1000);
+    const unsubscribe = subscribeGlobalTimeSync(() => {
+      setTime(calculateTimeRemaining());
+    });
 
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      unsubscribe();
+    };
   }, [targetDate, targetTime]);
 
   if (time.isPast) {

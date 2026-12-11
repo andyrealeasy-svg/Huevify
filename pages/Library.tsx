@@ -8,7 +8,7 @@ import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
 import { ReleaseCountdown } from '../components/ReleaseCountdown.tsx';
 import { TrackRow } from '../components/TrackRow.tsx';
 import { StorageService } from '../services/storage.ts';
-import { extractReleaseDateParts, getReleaseTimestamp } from '../utils/dateUtils.ts';
+import { extractReleaseDateParts, getReleaseTimestamp, getGlobalNowMs } from '../utils/dateUtils.ts';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase.ts';
 import { Track } from '../types.ts';
 import { formatCompactNumber } from '../utils/formatters.ts';
@@ -1518,7 +1518,7 @@ export const Library = () => {
         {currentAlbumObj?.isUpcoming ? (
           (() => {
             const releaseTargetTimestamp = getReleaseTimestamp(currentAlbumObj.releaseDate, currentAlbumObj.releaseTime);
-            const isReleaseDue = !isNaN(releaseTargetTimestamp) && releaseTargetTimestamp <= Date.now();
+            const isReleaseDue = !isNaN(releaseTargetTimestamp) && releaseTargetTimestamp <= getGlobalNowMs();
 
             if (isReleaseDue) {
               return (

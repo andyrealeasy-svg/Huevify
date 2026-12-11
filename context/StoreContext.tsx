@@ -4,7 +4,7 @@ import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
 import { getTelegramStartParam, decodeTelegramStartParam } from '../utils/telegramShare.ts';
-import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs, getLocalDateKey, getNextLocalMidnightMs } from '../utils/dateUtils.ts';
+import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs, getLocalDateKey, getLocalDayStartMs, getNextLocalMidnightMs, getGlobalNowMs, isGlobalTimeSynced, syncGlobalServerTime, subscribeGlobalTimeSync } from '../utils/dateUtils.ts';
 import { LibraryLoadingScreen } from '../components/Skeleton.tsx';
 
 export interface RecentContextItem {
@@ -1027,8 +1027,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [recommendations, setRecommendations] = useState<Track[]>([]);
   const [dailyMix, setDailyMix] = useState<Track[]>([]);
   const [dailyDateKey, setDailyDateKey] = useState<string>(() => getLocalDateKey());
+  const [cloudCatalogSyncedUserId, setCloudCatalogSyncedUserId] = useState<string | null>(null);
+  const [userPrefsSyncedUserId, setUserPrefsSyncedUserId] = useState<string | null>(null);
+  const [remoteDailyMixUserId, setRemoteDailyMixUserId] = useState<string | null>(null);
+  const [remoteDailyMixByDate, setRemoteDailyMixByDate] = useState<Record<string, { trackIds: string[]; version?: number; updatedAt?: number }>>({});
   const [listeningHistory, setListeningHistory] = useState<Array<{ trackId: string; timestamp: number }>>([]);
   const [listeningHistoryUserId, setListeningHistoryUserId] = useState<string | null>(null);
+  const [listeningHistorySyncedUserId, setListeningHistorySyncedUserId] = useState<string | null>(null);
+  const prefsLoadSucceededRef = useRef<Record<string, boolean>>({});
+  const historyLoadSucceededRef = useRef<Record<string, boolean>>({});
+  const uploadedDailyMixKeyRef = useRef<string | null>(null);
   const [recentlyPlayed, setRecentlyPlayed] = useState<Track[]>([]);
   const [recentContexts, setRecentContexts] = useState<RecentContextItem[]>(() => {
     const user = StorageService.load<User | null>('huevify_current_user', null);
@@ -1064,6 +1072,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     artistAccountsRef.current = artistAccounts;
   }, [artistAccounts]);
   const [releaseRequests, setReleaseRequests] = useState<ReleaseRequest[]>([]);
+  const releaseRequestsRef = useRef<ReleaseRequest[]>([]);
+  releaseRequestsRef.current = releaseRequests;
   const [profileEditRequests, setProfileEditRequests] = useState<ProfileEditRequest[]>([]);
   const [verificationRequests, setVerificationRequests] = useState<ArtistVerificationRequest[]>(() =>
     StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', [])
@@ -1737,7 +1747,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
               const isLive = req.status === 'LIVE';
               const releaseTimestamp = getReleaseTimestamp(req.releaseDate, req.releaseTime);
-              const now = Date.now();
+              const now = getGlobalNowMs();
               const isApprovedAndDue = req.status === 'APPROVED' && releaseTimestamp <= now && !req.isAnnouncement;
               
               // Expected release announcement check
@@ -1745,8 +1755,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               if (req.isAnnouncement && (req.status === 'APPROVED' || req.status === 'LIVE')) {
                   let announcementTimestamp = 0;
                   if (req.announcementDate) {
-                      const aTime = req.announcementTime || "00:00";
-                      announcementTimestamp = new Date(`${req.announcementDate}T${aTime}:00`).getTime();
+                      announcementTimestamp = getReleaseTimestamp(req.announcementDate, req.announcementTime || "00:00");
                   }
                   const announcementDue = !announcementTimestamp || isNaN(announcementTimestamp) || announcementTimestamp <= now;
                   isAnnouncementActive = announcementDue;
@@ -2035,7 +2044,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let isMounted = true;
     const initLocal = async () => {
       try {
-        await StorageService.init();
+        await Promise.all([
+          StorageService.init(),
+          syncGlobalServerTime(1200).catch(() => false)
+        ]);
         if (!isMounted) return;
 
         // 1. Load User
@@ -2115,14 +2127,51 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
+  // --- Global Server Time Sync (keeps release availability immune to device clock changes) ---
+  useEffect(() => {
+    const unsubscribe = subscribeGlobalTimeSync(() => {
+      if (releaseRequestsRef.current.length > 0) {
+        refreshLibrary(releaseRequestsRef.current);
+      }
+    });
+
+    const resyncTime = () => {
+      void syncGlobalServerTime(1500, true);
+    };
+
+    const intervalId = window.setInterval(resyncTime, 5 * 60 * 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') resyncTime();
+    };
+    window.addEventListener('focus', resyncTime);
+    window.addEventListener('online', resyncTime);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', resyncTime);
+      window.removeEventListener('online', resyncTime);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
+  }, []);
+
   // --- Supabase Cloud Sync (Authenticated Sessions Only, Incremental & Cached) ---
   useEffect(() => {
     if (!isLocalReady) return;
     if (!currentUser?.id) {
       cloudSyncedUserRef.current = null;
+      setCloudCatalogSyncedUserId(null);
       return;
     }
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      setCloudCatalogSyncedUserId(currentUser.id);
+      return;
+    }
     if (cloudSyncedUserRef.current === currentUser.id) return;
 
     cloudSyncedUserRef.current = currentUser.id;
@@ -2303,6 +2352,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } catch (supaErr) {
         console.warn("Supabase initial sync error:", supaErr);
+      } finally {
+        if (isMounted) {
+          setCloudCatalogSyncedUserId(activeUserId);
+        }
       }
     };
 
@@ -2450,17 +2503,87 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [currentUser, tracks]);
 
   useEffect(() => {
-    if (!currentUser || !isSupabaseConfigured()) return;
+    if (!currentUser?.id) {
+      setUserPrefsSyncedUserId(null);
+      setRemoteDailyMixUserId(null);
+      setRemoteDailyMixByDate({});
+      return;
+    }
+
     const userId = currentUser.id;
+    if (!isSupabaseConfigured()) {
+      prefsLoadSucceededRef.current[userId] = true;
+      setUserPrefsSyncedUserId(userId);
+      setRemoteDailyMixUserId(userId);
+      setRemoteDailyMixByDate({});
+      return;
+    }
+
     const lastPrefsSync = StorageService.load<number>(`huevify_sync_prefs_${userId}_at`, 0);
-    if (Date.now() - lastPrefsSync < 10 * 60 * 1000) return;
+    const localDailyCache = StorageService.load<{ dateKey: string; trackIds: string[]; version?: number; cloudSynced?: boolean } | null>(
+      `huevify_daily_mix_${userId}`,
+      null
+    );
+    const hasSyncedMixForToday = Boolean(
+      localDailyCache &&
+      localDailyCache.version === 2 &&
+      localDailyCache.cloudSynced &&
+      localDailyCache.dateKey === dailyDateKey &&
+      Array.isArray(localDailyCache.trackIds) &&
+      localDailyCache.trackIds.length > 0
+    );
+
+    if (
+      userPrefsSyncedUserId === userId &&
+      hasSyncedMixForToday &&
+      Date.now() - lastPrefsSync < 10 * 60 * 1000
+    ) {
+      return;
+    }
 
     let active = true;
 
     SupabaseService.fetchUserPreferences(userId).then(prefs => {
       if (!active) return;
-      StorageService.save(`huevify_sync_prefs_${userId}_at`, Date.now());
-      if (!prefs) return;
+      prefsLoadSucceededRef.current[userId] = prefs !== null;
+      if (prefs) {
+        StorageService.save(`huevify_sync_prefs_${userId}_at`, Date.now());
+      }
+      if (!prefs) {
+        setUserPrefsSyncedUserId(userId);
+        return;
+      }
+
+      const extractedDailyMixes: Record<string, { trackIds: string[]; version?: number; updatedAt?: number }> = {};
+      const settingsObj = prefs.settings && typeof prefs.settings === 'object' ? prefs.settings : null;
+      if (settingsObj?.dailyMixes && typeof settingsObj.dailyMixes === 'object') {
+        Object.entries(settingsObj.dailyMixes).forEach(([k, v]: [string, any]) => {
+          if (v && Array.isArray(v.trackIds) && v.trackIds.length > 0) {
+            extractedDailyMixes[k] = {
+              trackIds: v.trackIds.map((id: any) => String(id)),
+              version: typeof v.version === 'number' ? v.version : undefined,
+              updatedAt: typeof v.updatedAt === 'number' ? v.updatedAt : undefined
+            };
+          }
+        });
+      }
+      if (
+        settingsObj?.dailyMix &&
+        typeof settingsObj.dailyMix === 'object' &&
+        typeof settingsObj.dailyMix.dateKey === 'string' &&
+        Array.isArray(settingsObj.dailyMix.trackIds) &&
+        settingsObj.dailyMix.trackIds.length > 0 &&
+        !extractedDailyMixes[settingsObj.dailyMix.dateKey]
+      ) {
+        extractedDailyMixes[settingsObj.dailyMix.dateKey] = {
+          trackIds: settingsObj.dailyMix.trackIds.map((id: any) => String(id)),
+          version: typeof settingsObj.dailyMix.version === 'number' ? settingsObj.dailyMix.version : undefined,
+          updatedAt: typeof settingsObj.dailyMix.updatedAt === 'number' ? settingsObj.dailyMix.updatedAt : undefined
+        };
+      }
+      setRemoteDailyMixByDate(extractedDailyMixes);
+      setRemoteDailyMixUserId(userId);
+
       if (prefs.likedAlbumIds?.length) {
         setLikedAlbumIds(prev => {
           const merged = Array.from(new Set([...prev, ...prefs.likedAlbumIds]));
@@ -2488,21 +2611,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return updated;
         });
       }
-    }).catch(error => console.warn('Supabase fetchUserPreferences on user change error:', error));
+      setUserPrefsSyncedUserId(userId);
+    }).catch(error => {
+      console.warn('Supabase fetchUserPreferences on user change error:', error);
+      if (active) {
+        prefsLoadSucceededRef.current[userId] = false;
+        setUserPrefsSyncedUserId(userId);
+      }
+    });
 
     return () => {
       active = false;
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, dailyDateKey]);
 
-  // --- Release Scheduler Check ---
+  // --- Release Scheduler Check (global UTC+3 server time) ---
   useEffect(() => {
       const checkReleases = () => {
           try {
-              const now = new Date();
+              if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine !== false && !isGlobalTimeSynced()) {
+                  void syncGlobalServerTime(1500);
+                  return;
+              }
+              const nowMs = getGlobalNowMs();
               let changed = false;
               const updatedRequests = releaseRequests.map(req => {
-                  if (req.status === 'APPROVED' && getReleaseTimestamp(req.releaseDate, req.releaseTime) <= now.getTime()) {
+                  if (req.status === 'APPROVED' && getReleaseTimestamp(req.releaseDate, req.releaseTime) <= nowMs) {
                       changed = true;
                       return { ...req, status: 'LIVE' as const };
                   }
@@ -2520,8 +2654,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
       };
 
-      const interval = setInterval(checkReleases, 60000); 
-      return () => clearInterval(interval);
+      const interval = setInterval(checkReleases, 15000);
+      const unsubscribe = subscribeGlobalTimeSync(checkReleases);
+      return () => {
+          clearInterval(interval);
+          unsubscribe();
+      };
   }, [releaseRequests]);
 
 
@@ -2936,7 +3074,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (overrideArtist) {
           newRelease.status = 'APPROVED';
           // Check if date is in past, if so make LIVE
-          if (getReleaseTimestamp(newRelease.releaseDate, newRelease.releaseTime) <= Date.now()) {
+          if (getReleaseTimestamp(newRelease.releaseDate, newRelease.releaseTime) <= getGlobalNowMs()) {
               newRelease.status = 'LIVE';
           }
       }
@@ -3166,7 +3304,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       
       const req = updatedRequests.find(r => r.id === id);
       if (req) {
-          const isDue = getReleaseTimestamp(req.releaseDate, req.releaseTime) <= Date.now();
+          const isDue = getReleaseTimestamp(req.releaseDate, req.releaseTime) <= getGlobalNowMs();
           if (isDue || req.isAnnouncement) {
               refreshLibrary(updatedRequests);
           }
@@ -4079,6 +4217,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!currentUser) {
       setListeningHistory([]);
       setListeningHistoryUserId(null);
+      setListeningHistorySyncedUserId(null);
       return;
     }
 
@@ -4086,6 +4225,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const userId = currentUser.id;
     const cacheKey = `huevify_listening_history_${userId}`;
     const historySyncKey = `huevify_sync_history_${userId}_at`;
+    const historySyncDateKey = `huevify_sync_history_${userId}_date`;
     const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
     const normalizeHistory = (entries: Array<{ trackId: string; timestamp: number }>) => {
       const uniqueEntries = new Map<string, { trackId: string; timestamp: number }>();
@@ -4094,8 +4234,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         uniqueEntries.set(`${entry.trackId}:${entry.timestamp}`, entry);
       });
       return Array.from(uniqueEntries.values())
-        .sort((left, right) => right.timestamp - left.timestamp)
-        .slice(0, 500);
+        .sort((left, right) => right.timestamp - left.timestamp || left.trackId.localeCompare(right.trackId))
+        .slice(0, 1000);
     };
 
     const cachedHistory = StorageService.load<Array<{ trackId: string; timestamp: number }>>(cacheKey, []);
@@ -4109,29 +4249,53 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     StorageService.save(cacheKey, initialHistory);
 
     const lastHistorySync = StorageService.load<number>(historySyncKey, 0);
-    const isHistoryFresh = cachedHistory.length > 0 && Date.now() - lastHistorySync < 15 * 60 * 1000;
+    const lastHistorySyncDate = StorageService.load<string>(historySyncDateKey, '');
+    const isHistoryFresh =
+      cachedHistory.length > 0 &&
+      lastHistorySyncDate === dailyDateKey &&
+      Date.now() - lastHistorySync < 15 * 60 * 1000;
 
-    if (isSupabaseConfigured() && !isHistoryFresh) {
+    if (!isSupabaseConfigured()) {
+      historyLoadSucceededRef.current[userId] = true;
+      setListeningHistorySyncedUserId(userId);
+    } else if (!isHistoryFresh) {
       const sinceISO = new Date(cutoff).toISOString();
-      SupabaseService.fetchUserListeningHistory(`user_${userId}`, sinceISO).then(remoteHistory => {
-        if (!active || !remoteHistory) return;
+      SupabaseService.fetchUserListeningHistory(`user_${userId}`, sinceISO, 1000).then(remoteHistory => {
+        if (!active) return;
+        if (!remoteHistory) {
+          historyLoadSucceededRef.current[userId] = false;
+          setListeningHistorySyncedUserId(userId);
+          return;
+        }
 
         const latestLocalHistory = StorageService
           .load<UserStreamRecord[]>('huevify_stream_history', [])
           .filter(entry => entry.userId === `user_${userId}`)
           .map(entry => ({ trackId: entry.trackId, timestamp: entry.timestamp }));
         const refreshedHistory = normalizeHistory([...remoteHistory, ...latestLocalHistory]);
+        historyLoadSucceededRef.current[userId] = true;
         setListeningHistoryUserId(userId);
         setListeningHistory(refreshedHistory);
+        setListeningHistorySyncedUserId(userId);
         StorageService.save(cacheKey, refreshedHistory);
         StorageService.save(historySyncKey, Date.now());
-      }).catch(error => console.warn('Failed to refresh listening history:', error));
+        StorageService.save(historySyncDateKey, dailyDateKey);
+      }).catch(error => {
+        console.warn('Failed to refresh listening history:', error);
+        if (active) {
+          historyLoadSucceededRef.current[userId] = false;
+          setListeningHistorySyncedUserId(userId);
+        }
+      });
+    } else {
+      historyLoadSucceededRef.current[userId] = true;
+      setListeningHistorySyncedUserId(userId);
     }
 
     return () => {
       active = false;
     };
-  }, [currentUser?.id]);
+  }, [currentUser?.id, dailyDateKey]);
 
   useEffect(() => {
     if (!isSupabaseConfigured() || !currentUser?.id) return;
@@ -4313,6 +4477,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const scheduleMidnight = () => {
       if (!active) return;
+      if (midnightTimer !== null) window.clearTimeout(midnightTimer);
       const delay = Math.max(1000, getNextLocalMidnightMs() - Date.now() + 250);
       midnightTimer = window.setTimeout(() => {
         syncDateKey();
@@ -4321,11 +4486,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') syncDateKey();
+      if (document.visibilityState === 'visible') {
+        syncDateKey();
+        scheduleMidnight();
+      }
+    };
+
+    const handleWakeOrFocus = () => {
+      syncDateKey();
+      scheduleMidnight();
     };
 
     syncDateKey();
     scheduleMidnight();
+    const fallbackPollId = window.setInterval(syncDateKey, 15_000);
+    window.addEventListener('focus', handleWakeOrFocus);
+    window.addEventListener('pageshow', handleWakeOrFocus);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibility);
     }
@@ -4333,15 +4509,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       active = false;
       if (midnightTimer !== null) window.clearTimeout(midnightTimer);
+      window.clearInterval(fallbackPollId);
+      window.removeEventListener('focus', handleWakeOrFocus);
+      window.removeEventListener('pageshow', handleWakeOrFocus);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
     };
   }, []);
 
-  // --- Daily Mix (20 tracks, refreshed at 0:00 local time, last 50 unique tracks from track_play_logs + repeats + liked + genres/artists) ---
+  // --- Daily Mix (20 tracks, refreshed at 0:00 local time, synced across devices, last 50 unique tracks from track_play_logs + repeats + liked + genres/artists) ---
   useEffect(() => {
     if (tracks.length === 0 || !currentUser) {
+      if (!currentUser) uploadedDailyMixKeyRef.current = null;
       setDailyMix(previous => (previous.length ? [] : previous));
       return;
     }
@@ -4376,21 +4556,66 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (track.legacyIds || []).forEach(legacyId => canonicalTrackIds.set(legacyId, track.id));
     });
 
-    const activeHistory = listeningHistoryUserId === currentUser.id ? listeningHistory : [];
     const dailyCacheKey = `huevify_daily_mix_${currentUser.id}`;
-    const cachedMix = StorageService.load<{ dateKey: string; trackIds: string[]; hadHistory?: boolean } | null>(dailyCacheKey, null);
     const targetCount = Math.min(20, playableCandidates.length);
+    const isAllCloudReady =
+      !isSupabaseConfigured() ||
+      (cloudCatalogSyncedUserId === currentUser.id &&
+        userPrefsSyncedUserId === currentUser.id &&
+        listeningHistorySyncedUserId === currentUser.id);
+
+    const resolveTrackIds = (rawIds: string[]): Track[] => {
+      const seen = new Set<string>();
+      const out: Track[] = [];
+      for (const rawId of rawIds) {
+        const canonicalId = canonicalTrackIds.get(rawId) || rawId;
+        if (seen.has(canonicalId)) continue;
+        const matched = playableById.get(canonicalId);
+        if (matched) {
+          seen.add(canonicalId);
+          out.push(matched);
+        }
+        if (out.length >= 20) break;
+      }
+      return out;
+    };
+
+    // 1. Prefer canonical cloud mix synced in user_preferences for today's dateKey
+    const cloudMixForDay =
+      remoteDailyMixUserId === currentUser.id ? remoteDailyMixByDate[dailyDateKey] : undefined;
+    if (cloudMixForDay && Array.isArray(cloudMixForDay.trackIds) && cloudMixForDay.trackIds.length > 0) {
+      const resolved = resolveTrackIds(cloudMixForDay.trackIds);
+      if (resolved.length >= targetCount) {
+        const sliced = resolved.slice(0, 20);
+        StorageService.save(dailyCacheKey, {
+          dateKey: dailyDateKey,
+          trackIds: sliced.map(t => t.id),
+          version: 2,
+          cloudSynced: true
+        });
+        setDailyMix(prev =>
+          prev.length === sliced.length && prev.every((t, i) => t.id === sliced[i].id) ? prev : sliced
+        );
+        return;
+      }
+    }
+
+    // 2. Use local v2 cache while cloud sync completes (or if confirmed synced)
+    const cachedMix = StorageService.load<{
+      dateKey: string;
+      trackIds: string[];
+      version?: number;
+      cloudSynced?: boolean;
+    } | null>(dailyCacheKey, null);
 
     if (
       cachedMix &&
+      cachedMix.version === 2 &&
       cachedMix.dateKey === dailyDateKey &&
-      Array.isArray(cachedMix.trackIds) &&
-      (cachedMix.hadHistory || activeHistory.length === 0)
+      Array.isArray(cachedMix.trackIds)
     ) {
-      const resolved = cachedMix.trackIds
-        .map(id => playableById.get(id))
-        .filter((t): t is Track => Boolean(t));
-      if (resolved.length >= targetCount) {
+      const resolved = resolveTrackIds(cachedMix.trackIds);
+      if (resolved.length >= targetCount && (!isAllCloudReady || cachedMix.cloudSynced)) {
         const sliced = resolved.slice(0, 20);
         setDailyMix(prev =>
           prev.length === sliced.length && prev.every((t, i) => t.id === sliced[i].id) ? prev : sliced
@@ -4399,11 +4624,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    // Never compute/lock today's mix until cloud catalog, user preferences, and play logs have synced
+    if (!isAllCloudReady) {
+      return;
+    }
+
+    // 3. Deterministic computation anchored at local 00:00 (plays before dayStartMs freeze today's input across devices)
+    const activeHistory = listeningHistoryUserId === currentUser.id ? listeningHistory : [];
+    const sortedHistory = [...activeHistory].sort(
+      (left, right) => right.timestamp - left.timestamp || left.trackId.localeCompare(right.trackId)
+    );
+    const dayStartMs = getLocalDayStartMs(dailyDateKey);
+    const preMidnightHistory = sortedHistory.filter(entry => entry.timestamp < dayStartMs);
+    const historySource = preMidnightHistory.length > 0 ? preMidnightHistory : sortedHistory;
+
     // Collect up to 50 distinct tracks from newest listening logs, counting all repeat plays within that window (e.g. 57 plays with 1 track played 8x = 50 unique tracks)
     const distinctWindowTrackIds = new Set<string>();
     const windowedEntries: Array<{ track: Track; timestamp: number }> = [];
 
-    for (const entry of activeHistory) {
+    for (const entry of historySource) {
       const canonicalId = canonicalTrackIds.get(entry.trackId) || entry.trackId;
       const listenedTrack = tracksById.get(canonicalId);
       if (!listenedTrack) continue;
@@ -4414,21 +4653,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       windowedEntries.push({ track: listenedTrack, timestamp: entry.timestamp });
     }
 
-    // Fallback seed if track_play_logs history is still empty for a new user
-    if (windowedEntries.length === 0 && recentlyPlayed.length > 0) {
-      recentlyPlayed.slice(0, 50).forEach((recentTrack, idx) => {
-        const canonicalId = canonicalTrackIds.get(recentTrack.id) || recentTrack.id;
-        const liveTrack = tracksById.get(canonicalId);
-        if (liveTrack) {
-          windowedEntries.push({ track: liveTrack, timestamp: Date.now() - idx * 60000 });
-        }
-      });
-    }
-
     const likedId = `liked_${currentUser.id}`;
     const likedPlaylist = playlists.find(p => p.id === likedId || (p.id.startsWith('liked') && p.ownerId === currentUser.id));
     const likedIds = likedPlaylist ? likedPlaylist.tracks : [];
     const likedSet = new Set<string>();
+
+    // Fallback seed only if user has zero cloud history, likes, or followed artists
+    if (windowedEntries.length === 0 && likedIds.length === 0 && followedArtists.length === 0 && recentlyPlayed.length > 0) {
+      recentlyPlayed.slice(0, 50).forEach((recentTrack, idx) => {
+        const canonicalId = canonicalTrackIds.get(recentTrack.id) || recentTrack.id;
+        const liveTrack = tracksById.get(canonicalId);
+        if (liveTrack) {
+          windowedEntries.push({ track: liveTrack, timestamp: dayStartMs - (idx + 1) * 60000 });
+        }
+      });
+    }
 
     const trackPlayScores: Record<string, number> = {};
     const artistScores: Record<string, number> = {};
@@ -4494,18 +4733,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const genreAffinity = genreScores[(track.genre || '').trim().toLowerCase()] || 0;
         const playAffinity = trackPlayScores[track.id] || 0;
         const likedBonus = likedSet.has(track.id) ? 2.6 : 0;
-        const dailyVariation = ((dailyHash(track.id) % 1000) / 1000) * 1.6;
+        const dailyVariation = ((dailyHash(track.id) % 1000) / 1000) * 2.2;
         return (
           Math.log1p(artistAffinity) * 2.8 +
           Math.log1p(genreAffinity) * 2.1 +
           Math.log1p(playAffinity) * 1.9 +
           likedBonus +
-          Math.log1p(Math.max(0, track.plays || 0)) * 0.08 +
           dailyVariation
         );
       };
       const diff = scoreTrack(right) - scoreTrack(left);
-      return diff !== 0 ? diff : dailyHash(left.id) - dailyHash(right.id);
+      if (Math.abs(diff) > 1e-9) return diff;
+      const hashDiff = dailyHash(left.id) - dailyHash(right.id);
+      return hashDiff !== 0 ? hashDiff : left.id.localeCompare(right.id);
     });
 
     // Diversify across primary artists (max 3 per artist on initial pass), then fill up to 20
@@ -4531,16 +4771,59 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
+    const selectedTrackIds = selected.map(t => t.id);
+    const cloudConfirmed =
+      !isSupabaseConfigured() ||
+      (Boolean(prefsLoadSucceededRef.current[currentUser.id]) &&
+        Boolean(historyLoadSucceededRef.current[currentUser.id]));
+
     StorageService.save(dailyCacheKey, {
       dateKey: dailyDateKey,
-      trackIds: selected.map(t => t.id),
-      hadHistory: activeHistory.length > 0
+      trackIds: selectedTrackIds,
+      version: 2,
+      cloudSynced: cloudConfirmed
     });
+
+    const uploadKey = `${currentUser.id}:${dailyDateKey}`;
+    if (
+      isSupabaseConfigured() &&
+      cloudConfirmed &&
+      selectedTrackIds.length > 0 &&
+      uploadedDailyMixKeyRef.current !== uploadKey
+    ) {
+      uploadedDailyMixKeyRef.current = uploadKey;
+      setRemoteDailyMixUserId(currentUser.id);
+      setRemoteDailyMixByDate(prev => ({
+        ...prev,
+        [dailyDateKey]: { trackIds: selectedTrackIds, version: 2, updatedAt: Date.now() }
+      }));
+      SupabaseService.saveUserDailyMix(currentUser.id, dailyDateKey, selectedTrackIds).then(saved => {
+        if (!saved && uploadedDailyMixKeyRef.current === uploadKey) {
+          uploadedDailyMixKeyRef.current = null;
+        }
+      });
+    }
 
     setDailyMix(prev =>
       prev.length === selected.length && prev.every((t, i) => t.id === selected[i].id) ? prev : selected
     );
-  }, [tracks, albums, playlists, currentUser, listeningHistory, listeningHistoryUserId, recentlyPlayed, followedArtists, appSettings.allowExplicitContent, dailyDateKey]);
+  }, [
+    tracks,
+    albums,
+    playlists,
+    currentUser,
+    listeningHistory,
+    listeningHistoryUserId,
+    listeningHistorySyncedUserId,
+    cloudCatalogSyncedUserId,
+    userPrefsSyncedUserId,
+    remoteDailyMixUserId,
+    remoteDailyMixByDate,
+    recentlyPlayed,
+    followedArtists,
+    appSettings.allowExplicitContent,
+    dailyDateKey
+  ]);
 
   useEffect(() => {
     if (tracks.length > 0) {
