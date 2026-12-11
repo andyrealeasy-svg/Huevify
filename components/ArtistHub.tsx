@@ -367,6 +367,98 @@ export const ArtistHub = () => {
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const attachAudioInputRef = useRef<HTMLInputElement>(null);
   const touchDragRef = useRef<{ fromIdx: number; currentOverIdx: number | null }>({ fromIdx: -1, currentOverIdx: null });
+  const distEditSessionRef = useRef(0);
+
+  const hydrateDistTracksFromSupabase = async (
+    baseTracks: DistributionTrack[],
+    releaseId: string | null | undefined,
+    sessionId: number
+  ) => {
+    if (!isSupabaseConfigured() || !baseTracks || baseTracks.length === 0) return;
+
+    const rawRelId = (releaseId || '').replace(/^dist_alb_/, '');
+
+    const fetchedEntries = await Promise.all(
+      baseTracks.map(async (trk, idx) => {
+        const hasPlain = Boolean(trk.lyrics && trk.lyrics.trim());
+        const hasSynced = Boolean(trk.syncedLyrics && trk.syncedLyrics.length > 0);
+        if (hasPlain && hasSynced) return null;
+
+        const cleanHueq = (trk.existingHueq || trk.generatedHueq || '').trim().toUpperCase() || undefined;
+        const primaryTrackId = trk.id || (rawRelId ? `dist_trk_${rawRelId}_${idx}` : undefined);
+
+        let live = await SupabaseService.fetchLyrics({
+          hueq: cleanHueq,
+          trackId: primaryTrackId
+        }).catch(() => null);
+
+        if ((!live || (!live.lyrics && !live.syncedLyrics?.length)) && rawRelId) {
+          const fallbackTrackId = `dist_trk_${rawRelId}_${idx}`;
+          if (fallbackTrackId !== primaryTrackId) {
+            live = await SupabaseService.fetchLyrics({
+              hueq: cleanHueq,
+              trackId: fallbackTrackId
+            }).catch(() => null);
+          }
+        }
+
+        if (!live || (!live.lyrics && !live.syncedLyrics?.length)) return null;
+        return { idx, hueq: cleanHueq, id: primaryTrackId, live };
+      })
+    );
+
+    if (distEditSessionRef.current !== sessionId) return;
+
+    const validUpdates = fetchedEntries.filter(
+      (entry): entry is NonNullable<typeof entry> => Boolean(entry)
+    );
+    if (validUpdates.length === 0) return;
+
+    setDistTracks(prev =>
+      prev.map((trk, idx) => {
+        const trkHueq = (trk.existingHueq || trk.generatedHueq || '').trim().toUpperCase();
+        const match =
+          validUpdates.find(u => u.hueq && trkHueq && u.hueq === trkHueq) ||
+          validUpdates.find(u => u.id && trk.id && u.id === trk.id) ||
+          validUpdates.find(u => u.idx === idx);
+        if (!match) return trk;
+
+        const nextLyrics = trk.lyrics || match.live.lyrics;
+        const nextSynced =
+          trk.syncedLyrics && trk.syncedLyrics.length > 0
+            ? trk.syncedLyrics
+            : match.live.syncedLyrics;
+
+        if (nextLyrics === trk.lyrics && nextSynced === trk.syncedLyrics) return trk;
+        return {
+          ...trk,
+          lyrics: nextLyrics,
+          syncedLyrics: nextSynced
+        };
+      })
+    );
+
+    setTracks(prev =>
+      prev.map(t => {
+        const tHueq = t.hueq ? t.hueq.trim().toUpperCase() : '';
+        const match = validUpdates.find(
+          u => (u.hueq && tHueq && u.hueq === tHueq) || (u.id && t.id === u.id)
+        );
+        if (!match) return t;
+        const nextLyrics = t.lyrics || match.live.lyrics;
+        const nextSynced =
+          t.syncedLyrics && t.syncedLyrics.length > 0
+            ? t.syncedLyrics
+            : match.live.syncedLyrics;
+        if (nextLyrics === t.lyrics && nextSynced === t.syncedLyrics) return t;
+        return {
+          ...t,
+          lyrics: nextLyrics,
+          syncedLyrics: nextSynced
+        };
+      })
+    );
+  };
 
   // Initialize view based on login state
   useEffect(() => {
@@ -513,6 +605,20 @@ export const ArtistHub = () => {
   };
 
   const handleResumeDraft = (draft: ReleaseDraft) => {
+      const sessionId = ++distEditSessionRef.current;
+      const mappedDraftTracks = (draft.tracks || []).map((t: any, idx: number) => {
+          const hueq = (t.existingHueq || t.generatedHueq || t.hueq || '').trim().toUpperCase();
+          const existingTrack = hueq
+              ? getTrackByHueq(hueq)
+              : (t.id ? tracks.find(tr => tr.id === t.id) : undefined);
+          return {
+              ...t,
+              id: existingTrack?.id || t.id,
+              lyrics: t.lyrics || existingTrack?.lyrics,
+              syncedLyrics: (t.syncedLyrics && t.syncedLyrics.length > 0) ? t.syncedLyrics : existingTrack?.syncedLyrics
+          };
+      });
+
       setDistTitle(draft.title || "");
       setDistArtistName(draft.artistName || "");
       setDistType(draft.type || 'Single');
@@ -520,7 +626,8 @@ export const ArtistHub = () => {
       setDistLabel(draft.label || "");
       setDistCovers(draft.covers || []);
       setDistMainArtists(draft.additionalMainArtists || []);
-      setDistTracks(draft.tracks || []);
+      setDistTracks(mappedDraftTracks);
+      hydrateDistTracksFromSupabase(mappedDraftTracks, draft.isEditingOriginalId || draft.id, sessionId);
       setDistDate(draft.releaseDate || "");
       setDistTime(draft.releaseTime || "00:00");
       setDistMsg(draft.releaseMessage || "");
@@ -701,7 +808,9 @@ export const ArtistHub = () => {
       if (!isArtistHubOpen || view !== 'MOD_ALL_RELEASES') return [] as any[];
       const legacyAlbumsAsReleases = albums
         .filter(a => !a.id.startsWith('dist_alb_') && !releaseRequests.find(r => r.id === a.id))
-        .map(a => ({
+        .map(a => {
+          const linkedReq = releaseRequests.find(r => r.id === a.id || `dist_alb_${r.id}` === a.id);
+          return {
           id: a.id,
           title: a.title,
           artistName: a.artist,
@@ -714,20 +823,25 @@ export const ArtistHub = () => {
           tracks: a.trackIds.map((tid, idx) => {
               const t = tracks.find(tr => tr.id === tid) ||
                         tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && tr.artist?.toLowerCase() === a.artist?.toLowerCase());
+              const linkedTrk = linkedReq?.tracks?.[idx] ||
+                        (t?.hueq ? linkedReq?.tracks?.find((lt: any) => (lt.existingHueq || lt.generatedHueq || '').trim().toUpperCase() === t.hueq?.trim().toUpperCase()) : undefined);
               return {
-                  title: t?.title || `Трек ${idx + 1}`,
-                  explicit: t?.explicit || false,
-                  duration: t?.duration || 180,
-                  mainArtists: t?.mainArtists || [],
-                  fileUrl: t?.url || "",
-                  artist: t?.artist || a.artist,
-                  existingHueq: t?.hueq,
-                  generatedHueq: t?.hueq,
+                  id: t?.id || linkedTrk?.id,
+                  title: t?.title || linkedTrk?.title || `Трек ${idx + 1}`,
+                  explicit: t?.explicit ?? linkedTrk?.explicit ?? false,
+                  duration: t?.duration || linkedTrk?.duration || 180,
+                  mainArtists: t?.mainArtists || linkedTrk?.mainArtists || [],
+                  fileUrl: t?.url || linkedTrk?.fileUrl || "",
+                  artist: t?.artist || linkedTrk?.artist || a.artist,
+                  existingHueq: t?.hueq || linkedTrk?.existingHueq || linkedTrk?.generatedHueq,
+                  generatedHueq: t?.hueq || linkedTrk?.generatedHueq || linkedTrk?.existingHueq,
+                  lyrics: t?.lyrics || linkedTrk?.lyrics,
+                  syncedLyrics: (t?.syncedLyrics && t.syncedLyrics.length > 0) ? t.syncedLyrics : linkedTrk?.syncedLyrics,
                   isEmpty: false,
                   isUnreleased: false
               };
           })
-      }));
+      };});
       return [...releaseRequests, ...legacyAlbumsAsReleases].sort((a, b) => new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime());
   }, [isArtistHubOpen, view, albums, releaseRequests, tracks]);
 
@@ -742,29 +856,39 @@ export const ArtistHub = () => {
       const pendingReleases = releaseRequests.filter(r => r.artistId === currentArtist.id && r.status !== 'LIVE');
       const liveAlbums = albums
           .filter(a => a.artist === currentArtist.artistName)
-          .map(a => ({
+          .map(a => {
+              const linkedReq = releaseRequests.find(r => r.id === a.id || `dist_alb_${r.id}` === a.id);
+              return {
               id: a.id,
               artistId: currentArtist.id,
               artistName: a.artist,
               status: 'LIVE' as const,
               title: a.title,
               type: (a.type || 'Album') as ReleaseType,
-              genre: 'Pop',
-              label: a.recordLabel || "",
+              genre: linkedReq?.genre || a.genre || 'Pop',
+              label: a.recordLabel || linkedReq?.label || "",
               covers: a.covers,
               coverThumbs: a.coverThumbs,
               additionalMainArtists: a.mainArtists,
               tracks: a.trackIds.map((tid, idx) => {
                   const t = tracks.find(tr => tr.id === tid) ||
                             tracks.find(tr => tr.album?.toLowerCase() === a.title.toLowerCase() && (tr.artist?.toLowerCase() === a.artist?.toLowerCase() || tr.artist?.toLowerCase() === currentArtist.artistName?.toLowerCase()));
+                  const linkedTrk = linkedReq?.tracks?.[idx] ||
+                            (t?.hueq ? linkedReq?.tracks?.find((lt: any) => (lt.existingHueq || lt.generatedHueq || '').trim().toUpperCase() === t.hueq?.trim().toUpperCase()) : undefined);
+                  const resolvedHueq = t?.hueq || linkedTrk?.existingHueq || linkedTrk?.generatedHueq;
                   return {
-                      title: t?.title || `Трек ${idx + 1}`,
-                      explicit: t?.explicit || false,
-                      duration: t?.duration || 180,
-                      mainArtists: t?.mainArtists || [],
-                      feat: t?.feat,
-                      existingHueq: t?.hueq,
-                      fileUrl: t?.url || "",
+                      id: t?.id || linkedTrk?.id,
+                      title: t?.title || linkedTrk?.title || `Трек ${idx + 1}`,
+                      explicit: t?.explicit ?? linkedTrk?.explicit ?? false,
+                      duration: t?.duration || linkedTrk?.duration || 180,
+                      mainArtists: t?.mainArtists || linkedTrk?.mainArtists || [],
+                      feat: t?.feat || linkedTrk?.feat,
+                      genre: t?.genre || linkedTrk?.genre,
+                      existingHueq: resolvedHueq,
+                      generatedHueq: resolvedHueq,
+                      fileUrl: t?.url || linkedTrk?.fileUrl || "",
+                      lyrics: t?.lyrics || linkedTrk?.lyrics,
+                      syncedLyrics: (t?.syncedLyrics && t.syncedLyrics.length > 0) ? t.syncedLyrics : linkedTrk?.syncedLyrics,
                       isEmpty: false,
                       isUnreleased: false
                   };
@@ -772,7 +896,7 @@ export const ArtistHub = () => {
               releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
               submissionTime: new Date().toISOString(),
               deletionRequested: false
-          }));
+          };});
 
       const getReleaseDateTime = (r: { releaseDate?: string; releaseTime?: string; submissionTime?: string }): number => {
           if (r.releaseDate) {
@@ -1435,6 +1559,7 @@ export const ArtistHub = () => {
   };
 
   const resetDistForm = (forAnnouncement: boolean = false) => {
+      distEditSessionRef.current += 1;
       setDistStep(1);
       setDistTitle("");
       setDistArtistName("");
@@ -1558,6 +1683,7 @@ export const ArtistHub = () => {
   };
 
   const handleEditRelease = (release: any) => {
+      const sessionId = ++distEditSessionRef.current;
       setIsEditing(true);
       setEditingId(release.id);
 
@@ -1568,16 +1694,45 @@ export const ArtistHub = () => {
       setDistCovers(release.covers || []);
       setDistCoverThumbs((release.covers || []).map((_: any, idx: number) => release.coverThumbs?.[idx] || ''));
       setDistMainArtists(release.additionalMainArtists || release.mainArtists || []);
-      setDistTracks((release.tracks || []).map((t: any, idx: number) => {
-          const hueq = (t.existingHueq || t.generatedHueq || t.hueq || generateHUEQ()).trim().toUpperCase();
-          const existingTrack = hueq ? getTrackByHueq(hueq) : undefined;
+
+      const linkedReq = releaseRequests.find(r => r.id === release.id || `dist_alb_${r.id}` === release.id);
+      const mappedTracks: DistributionTrack[] = (release.tracks || []).map((t: any, idx: number) => {
+          const linkedTrk = linkedReq?.tracks?.[idx] ||
+              linkedReq?.tracks?.find((lt: any) =>
+                  (t.existingHueq && (lt.existingHueq || lt.generatedHueq) === t.existingHueq) ||
+                  (t.title && lt.title && lt.title.trim().toLowerCase() === t.title.trim().toLowerCase())
+              );
+          const rawHueq = (t.existingHueq || t.generatedHueq || t.hueq || linkedTrk?.existingHueq || linkedTrk?.generatedHueq || '').trim().toUpperCase();
+          const existingTrack =
+              (rawHueq ? getTrackByHueq(rawHueq) : undefined) ||
+              (t.id ? tracks.find(tr => tr.id === t.id) : undefined) ||
+              (t.fileUrl ? tracks.find(tr => tr.url === t.fileUrl) : undefined) ||
+              (t.title ? tracks.find(tr =>
+                  tr.title.trim().toLowerCase() === t.title.trim().toLowerCase() &&
+                  tr.artist.trim().toLowerCase() === (t.artist || release.artistName || release.artist || '').trim().toLowerCase()
+              ) : undefined);
+
+          const hueq = (rawHueq || existingTrack?.hueq || generateHUEQ()).trim().toUpperCase();
+          const resolvedLyrics = t.lyrics || linkedTrk?.lyrics || existingTrack?.lyrics;
+          const resolvedSyncedLyrics =
+              (t.syncedLyrics && t.syncedLyrics.length > 0)
+                  ? t.syncedLyrics
+                  : (linkedTrk?.syncedLyrics && linkedTrk.syncedLyrics.length > 0)
+                      ? linkedTrk.syncedLyrics
+                      : existingTrack?.syncedLyrics;
+
           return {
               ...t,
-              id: existingTrack?.id || t.id || (hueq ? getTrackIdFromHueq(hueq) : `dist_trk_${release.id}_${idx}`),
-              existingHueq: t.existingHueq || t.generatedHueq,
-              generatedHueq: t.generatedHueq || t.existingHueq || hueq
+              id: existingTrack?.id || t.id || linkedTrk?.id || (hueq ? getTrackIdFromHueq(hueq) : `dist_trk_${release.id}_${idx}`),
+              existingHueq: t.existingHueq || t.generatedHueq || existingTrack?.hueq || linkedTrk?.existingHueq,
+              generatedHueq: t.generatedHueq || t.existingHueq || existingTrack?.hueq || hueq,
+              lyrics: resolvedLyrics,
+              syncedLyrics: resolvedSyncedLyrics
           };
-      }));
+      });
+
+      setDistTracks(mappedTracks);
+      hydrateDistTracksFromSupabase(mappedTracks, release.id, sessionId);
 
       // If mod, allow editing artist name
       if (currentModerator) {
