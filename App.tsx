@@ -16,6 +16,7 @@ import { Auth } from './components/Auth.tsx';
 import { Home } from './pages/Home.tsx';
 import { Search } from './pages/Search.tsx';
 import { Library } from './pages/Library.tsx';
+import { Wrapped2026Experience } from './components/wrapped/Wrapped2026Experience.tsx';
 import { XCircle, CheckCircle, ShieldAlert } from './components/Icons.tsx';
 
 interface ErrorBoundaryProps {
@@ -141,7 +142,7 @@ const MainView = () => {
 };
 
 const AppContent = () => {
-    const { currentUser } = useStore();
+    const { currentUser, view } = useStore();
 
     if (!currentUser) {
         return <Auth />;
@@ -163,6 +164,7 @@ const AppContent = () => {
           <Player />
 
           {/* Modals and Overlays moved outside of main to ensure correct stacking context */}
+          {view.type === 'WRAPPED_2026' && <Wrapped2026Experience />}
           <FullScreenPlayer />
           <FullScreenLyrics />
           <CreatePlaylistModal />

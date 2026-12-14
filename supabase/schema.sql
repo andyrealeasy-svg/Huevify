@@ -657,3 +657,71 @@ BEGIN
     CREATE POLICY "Allow media update" ON storage.objects FOR UPDATE USING (bucket_id = 'media') WITH CHECK (bucket_id = 'media');
     CREATE POLICY "Allow media delete" ON storage.objects FOR DELETE USING (bucket_id = 'media');
 END $$;
+
+-- ==============================================================================
+-- 10. HUEVIFY WRAPPED 2026 (LISTENER EDITION) TABLES & RPCS
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.wrapped_listener_results (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    year INT NOT NULL DEFAULT 2026,
+    sound_status TEXT,
+    summary_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    completed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (user_id, year)
+);
+
+CREATE TABLE IF NOT EXISTS public.wrapped_soundtrack (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    year INT NOT NULL DEFAULT 2026,
+    snippets JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (user_id, year)
+);
+
+CREATE TABLE IF NOT EXISTS public.wrapped_listener_playlists (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    year INT NOT NULL DEFAULT 2026,
+    playlist_id TEXT NOT NULL,
+    track_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (user_id, year)
+);
+
+CREATE INDEX IF NOT EXISTS idx_wrapped_results_user_year ON public.wrapped_listener_results (user_id, year);
+CREATE INDEX IF NOT EXISTS idx_wrapped_results_status ON public.wrapped_listener_results (year, sound_status);
+
+ALTER TABLE public.wrapped_listener_results ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.wrapped_soundtrack ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.wrapped_listener_playlists ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS "Public access wrapped_listener_results" ON public.wrapped_listener_results;
+    CREATE POLICY "Public access wrapped_listener_results" ON public.wrapped_listener_results FOR ALL USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS "Public access wrapped_soundtrack" ON public.wrapped_soundtrack;
+    CREATE POLICY "Public access wrapped_soundtrack" ON public.wrapped_soundtrack FOR ALL USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS "Public access wrapped_listener_playlists" ON public.wrapped_listener_playlists;
+    CREATE POLICY "Public access wrapped_listener_playlists" ON public.wrapped_listener_playlists FOR ALL USING (true) WITH CHECK (true);
+END $$;
+
+CREATE OR REPLACE FUNCTION public.fetch_wrapped_2026_cohort_stats()
+RETURNS TABLE (sound_status TEXT, listener_count BIGINT)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT r.sound_status, COUNT(*)::BIGINT AS listener_count
+    FROM public.wrapped_listener_results r
+    WHERE r.year = 2026 AND r.sound_status IS NOT NULL
+    GROUP BY r.sound_status;
+$$;
+GRANT EXECUTE ON FUNCTION public.fetch_wrapped_2026_cohort_stats() TO anon, authenticated, service_role;

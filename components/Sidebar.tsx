@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
-import { Home, Search, Library, PlusSquare, Heart, Trash2, ListMusic, Plus, User as UserIcon, Disc } from './Icons.tsx';
+import { Home, Search, Library, PlusSquare, Heart, Trash2, ListMusic, Plus, User as UserIcon, Disc, Sparkles } from './Icons.tsx';
 import { ViewState } from '../types.ts';
 import { SmartImage } from './SmartImage.tsx';
+import { WrappedPlaylistCover } from './wrapped/WrappedPlaylistCover.tsx';
 
 export const Sidebar = () => {
   const { 
     setView, playlists, deletePlaylist, view, setCreatePlaylistOpen, setPlaylistIdToEdit, 
     tracks, currentUser, setProfileModalOpen, likedPlaylistId, t, appSettings, currentTrack,
-    albums, isAlbumLiked, getAlbumCover, followedArtists, artistAccounts, goToArtist, getTrackCover, getArtistAvatar
+    albums, isAlbumLiked, getAlbumCover, followedArtists, artistAccounts, goToArtist, getTrackCover, getArtistAvatar,
+    openWrapped2026
   } = useStore();
 
   const [filter, setFilter] = useState<'ALL' | 'PLAYLISTS' | 'ALBUMS' | 'ARTISTS'>('ALL');
@@ -168,6 +170,16 @@ export const Sidebar = () => {
           </div>
           <span className="font-semibold text-xs">{t('likedSongs')}</span>
         </div>
+
+        <div 
+            onClick={openWrapped2026} 
+            className={`flex items-center gap-2 p-1 rounded-md cursor-pointer group transition hover:bg-white/5 ${view.type === 'WRAPPED_2026' ? 'text-[#D9FF00] bg-white/10' : 'text-secondary hover:text-white'}`}
+        >
+          <div className="w-7 h-7 bg-gradient-to-br from-[#D9FF00] to-[#2563EB] flex items-center justify-center rounded shrink-0 shadow-sm">
+            <Sparkles size={14} className="text-[#070709]" />
+          </div>
+          <span className="font-semibold text-xs">Wrapped 2026</span>
+        </div>
       </div>
 
       <div className="my-1.5 border-t border-white/10 mx-2.5" />
@@ -213,6 +225,7 @@ export const Sidebar = () => {
                   }
               }
 
+              const isWrappedPl = pl.id.startsWith('wrapped_2026_');
               return (
                 <li 
                     key={`pl-${pl.id}`} 
@@ -220,7 +233,9 @@ export const Sidebar = () => {
                     className={`flex items-center gap-2.5 p-1.5 rounded-md cursor-pointer group transition hover:bg-white/5 ${isActive('PLAYLIST', pl.id) ? 'bg-white/10' : ''}`}
                 >
                     <div className="w-8 h-8 bg-surface-highlight rounded overflow-hidden shrink-0 flex items-center justify-center relative">
-                        {cover ? (
+                        {isWrappedPl ? (
+                            <WrappedPlaylistCover size="sm" topCoverUrl={cover} className="w-full h-full" />
+                        ) : cover ? (
                             <SmartImage src={cover} useThumb={true} alt={pl.name} className="w-full h-full object-cover" />
                         ) : (
                             <ListMusic size={14} className="text-secondary" />

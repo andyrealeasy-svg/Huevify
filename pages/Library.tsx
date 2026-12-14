@@ -16,6 +16,8 @@ import { extractColorFromImage, getCachedColor, ExtractedColors } from '../utils
 import { formatReleaseDateDisplay } from '../utils/dateUtils.ts';
 import { SkeletonTrackRows } from '../components/Skeleton.tsx';
 import { DailyMixCover } from '../components/DailyMixCover.tsx';
+import { WrappedPlaylistCover } from '../components/wrapped/WrappedPlaylistCover.tsx';
+import { WRAPPED_DATA_VERSION } from '../utils/wrapped2026.ts';
 
 const ARTIST_LOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const artistLogRequests = new Map<string, Promise<Record<string, number> | null>>();
@@ -759,9 +761,21 @@ export const Library = () => {
     toggleAlbumLike, isAlbumLiked, deletePlaylist, openAddToPlaylist, recentlyPlayed, dailyMix,
     goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed,
     currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, artistAccounts, getTrackCover, getArtistAvatar,
-    currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal
+    currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal,
+    wrapped2026Summary, loadOrComputeWrapped2026
   } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
+
+  useEffect(() => {
+    if (
+      view.type === 'PLAYLIST' &&
+      typeof (view as any).id === 'string' &&
+      (view as any).id.startsWith('wrapped_2026_') &&
+      (!wrapped2026Summary || wrapped2026Summary.version !== WRAPPED_DATA_VERSION)
+    ) {
+      loadOrComputeWrapped2026();
+    }
+  }, [view, wrapped2026Summary?.version]);
 
   const [isCoverPickerOpen, setCoverPickerOpen] = useState(false);
 
@@ -1028,7 +1042,14 @@ export const Library = () => {
                                   }`}
                               >
                                   <div className="aspect-square mb-3 md:mb-4 shadow-lg flex items-center justify-center rounded-md overflow-hidden bg-surface-highlight relative max-md:rounded-xl">
-                                      {cover ? (
+                                      {pl.id.startsWith('wrapped_2026_') ? (
+                                          <WrappedPlaylistCover
+                                            size="lg"
+                                            topCoverUrl={cover}
+                                            trackCount={pl.tracks?.length || 50}
+                                            className="w-full h-full"
+                                          />
+                                      ) : cover ? (
                                           <img src={cover} className="w-full h-full object-cover" alt="" />
                                       ) : (
                                           <ListMusic size={32} className="text-secondary md:w-10 md:h-10" />
@@ -1131,6 +1152,7 @@ export const Library = () => {
     let isLikedSongs = Boolean(id && typeof id === 'string' && id.startsWith('liked'));
     let isHistory = id === 'history';
     let isDailyMix = id === 'daily_mix';
+    let isWrapped2026Playlist = Boolean(id && typeof id === 'string' && id.startsWith('wrapped_2026_'));
     let isSystem = false;
     let playlistOwnerId: string | undefined;
     let creatorName: string | undefined;
@@ -1289,7 +1311,7 @@ export const Library = () => {
           />
 
           {/* Layer 2: True Cover Blurred Ambient Art (100% matches the artwork vibe & background) */}
-          {cover && !isLikedSongs && !isHistory && !isDailyMix && (
+          {cover && !isLikedSongs && !isHistory && !isDailyMix && !isWrapped2026Playlist && (
             <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
               <img 
                 src={cover} 
@@ -1364,6 +1386,14 @@ export const Library = () => {
                         title={t('dailyMix')}
                         artistName={dailyMix[0]?.artist}
                         avatarUrl={(dailyMix[0]?.artist ? getArtistAvatar(dailyMix[0].artist) : undefined) || (dailyMix[0] ? getTrackCover(dailyMix[0]) : '')}
+                        className="w-full h-full"
+                      />
+                  ) : isWrapped2026Playlist ? (
+                      <WrappedPlaylistCover
+                        size="lg"
+                        topCoverUrl={cover}
+                        topArtistName={wrapped2026Summary?.topArtists[0]?.name}
+                        trackCount={items.length || 50}
                         className="w-full h-full"
                       />
                   ) : isHistory ? (
@@ -1701,7 +1731,7 @@ export const Library = () => {
            <div className="hidden md:grid grid-cols-[28px_minmax(0,4fr)_minmax(0,2fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-surface-highlight text-secondary text-sm mb-3">
              <span className="text-center font-mono">#</span>
              <span>{t('trackTitle')}</span>
-             <span>{t('plays')}</span>
+             <span>{isWrapped2026Playlist ? 'Ваши прослушивания' : t('plays')}</span>
              <span className="text-right">{t('duration', 'Длительность')}</span>
              <span className="w-16"></span>
            </div>
@@ -1715,6 +1745,11 @@ export const Library = () => {
                const isTrackReleased = !track.isUnreleased && Boolean(track.url);
                const isTrackDisabled = isUpcomingAlbum && !isTrackReleased;
                const albumCover = !isPlaylist ? cover : undefined;
+               const wrappedTopEntry = isWrapped2026Playlist
+                 ? wrapped2026Summary?.topTracks.find(
+                     wt => wt.trackId === track.id || (track.legacyIds || []).includes(wt.trackId)
+                   )
+                 : undefined;
 
                return (
                  <TrackRow
@@ -1725,6 +1760,7 @@ export const Library = () => {
                    contextAlbumId={!isPlaylist ? (currentAlbumObj?.id || (view as any).id) : undefined}
                    contextPlaylistId={isPlaylist ? id : undefined}
                    customCover={albumCover}
+                   personalPlaysCount={wrappedTopEntry?.listens}
                    disabled={isTrackDisabled}
                    hideMetadata={hideTrackMetadata}
                    onRemoveFromPlaylist={isPlaylist && !isLikedSongs && !isHistory && !isDailyMix && isOwner ? () => removeFromPlaylist((view as any).id, track.id) : undefined}

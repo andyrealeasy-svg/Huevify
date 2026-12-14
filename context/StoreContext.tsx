@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest } from '../types';
+import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary } from '../types';
 import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
 import { getTelegramStartParam, decodeTelegramStartParam } from '../utils/telegramShare.ts';
 import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs, getLocalDateKey, getLocalDayStartMs, getNextLocalMidnightMs, getGlobalNowMs, isGlobalTimeSynced, syncGlobalServerTime, subscribeGlobalTimeSync } from '../utils/dateUtils.ts';
+import { computeWrapped2026Summary, WRAPPED_DATA_VERSION, WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO, WrappedPlayLogEvent } from '../utils/wrapped2026.ts';
 import { LibraryLoadingScreen } from '../components/Skeleton.tsx';
 
 export interface RecentContextItem {
@@ -751,6 +752,16 @@ interface StoreContextType {
   isSupabaseConnected: boolean;
   clearAppCache: (keepAuth?: boolean) => Promise<void>;
   getTrackStreamInfo: (trackId: string) => { streamedToday: number; dailyLimit: number; remaining: number };
+
+  // Huevify Wrapped 2026 (Listener Edition)
+  wrapped2026Summary: Wrapped2026Summary | null;
+  isWrapped2026Loading: boolean;
+  loadOrComputeWrapped2026: (forceRefresh?: boolean) => Promise<Wrapped2026Summary | null>;
+  markWrapped2026Completed: () => Promise<void>;
+  saveWrapped2026PlaylistAction: () => Promise<Playlist | null>;
+  pauseMainPlayerForOverlay: () => void;
+  openWrapped2026: () => void;
+  exitWrapped2026: () => void;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -1096,8 +1107,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [hasCountedListen, setHasCountedListen] = useState(false);
 
   // --- UI State ---
+  if (typeof window !== 'undefined' && window.location.hash === '#/wrapped/2026') {
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      window.location.hash = '';
+    }
+  }
   const [view, setViewInternal] = useState<ViewState>({ type: 'HOME' });
   const [history, setHistory] = useState<ViewState[]>([]);
+  const [wrapped2026Summary, setWrapped2026Summary] = useState<Wrapped2026Summary | null>(() => {
+    const user = StorageService.load<User | null>('huevify_current_user', null);
+    return user ? StorageService.load<Wrapped2026Summary | null>(`huevify_wrapped_2026_${user.id}`, null) : null;
+  });
+  const [isWrapped2026Loading, setIsWrapped2026Loading] = useState(false);
+  const wrappedComputePromiseRef = useRef<Promise<Wrapped2026Summary | null> | null>(null);
+  const wrappedAutoOpenCheckedUserRef = useRef<string | null>(null);
   
   // Modals
   const [isCreatePlaylistOpen, setCreatePlaylistOpen] = useState(false);
@@ -4223,6 +4248,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       audioRefB.current.removeAttribute('src');
       audioRefB.current.src = '';
       setCurrentTrack(null);
+      setWrapped2026Summary(null);
+      if (typeof window !== 'undefined' && window.location.hash === '#/wrapped/2026') {
+        window.location.hash = '';
+      }
       setViewInternal({ type: 'HOME' });
   };
 
@@ -4858,10 +4887,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [followedArtists, currentUser]);
 
   // --- Navigation ---
+  const syncWrappedHash = (_targetView: ViewState) => {
+    if (typeof window === 'undefined') return;
+    if (window.location.hash === '#/wrapped/2026') {
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch {
+        window.location.hash = '';
+      }
+    }
+  };
+
   const setView = (newView: ViewState) => {
     if (JSON.stringify(view) !== JSON.stringify(newView)) {
       setHistory(prev => [...prev, view]);
       setViewInternal(newView);
+      syncWrappedHash(newView);
     }
     setMobilePlayerOpen(false);
   };
@@ -4876,8 +4917,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const prev = history[history.length - 1];
       setHistory(h => h.slice(0, -1));
       setViewInternal(prev);
+      syncWrappedHash(prev);
     } else {
       setViewInternal({ type: 'HOME' });
+      syncWrappedHash({ type: 'HOME' });
     }
   };
 
@@ -6262,6 +6305,349 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const pauseMainPlayerForOverlay = () => {
+    if (pendingTrackLoadTimerRef.current) {
+      clearTimeout(pendingTrackLoadTimerRef.current);
+      pendingTrackLoadTimerRef.current = null;
+    }
+    if (crossfadeIntervalRef.current) {
+      clearInterval(crossfadeIntervalRef.current);
+      crossfadeIntervalRef.current = null;
+    }
+    clearAudioRetry();
+    try {
+      audioRefA.current.pause();
+      audioRefA.current.preload = 'none';
+      audioRefB.current.pause();
+      audioRefB.current.preload = 'none';
+    } catch {}
+    setIsPlaying(false);
+  };
+
+  const openWrapped2026 = () => {
+    if (currentUser) {
+      StorageService.save(`huevify_wrapped_2026_seen_${currentUser.id}`, true);
+    }
+    pauseMainPlayerForOverlay();
+    setMobilePlayerOpen(false);
+    setFullScreenLyricsOpen(false);
+    setQueueOpen(false);
+    setView({ type: 'WRAPPED_2026' });
+  };
+
+  const exitWrapped2026 = () => {
+    if (currentUser) {
+      StorageService.save(`huevify_wrapped_2026_seen_${currentUser.id}`, true);
+    }
+    if (history.length > 0) {
+      const nonWrappedIdx = [...history].reverse().findIndex(v => v.type !== 'WRAPPED_2026');
+      if (nonWrappedIdx !== -1) {
+        const targetIdx = history.length - 1 - nonWrappedIdx;
+        const target = history[targetIdx];
+        setHistory(history.slice(0, targetIdx));
+        setViewInternal(target);
+        syncWrappedHash(target);
+        return;
+      }
+    }
+    setViewInternal({ type: 'HOME' });
+    syncWrappedHash({ type: 'HOME' });
+  };
+
+  const loadOrComputeWrapped2026 = async (forceRefresh = false): Promise<Wrapped2026Summary | null> => {
+    if (!currentUser) return null;
+    if (wrappedComputePromiseRef.current && !forceRefresh) {
+      return wrappedComputePromiseRef.current;
+    }
+
+    const userId = currentUser.id;
+    const cacheKey = `huevify_wrapped_2026_${userId}`;
+    const refreshedDateKey = `huevify_wrapped_2026_refreshed_date_${userId}`;
+    const todayLocalKey = getLocalDateKey();
+    const localCached = StorageService.load<Wrapped2026Summary | null>(cacheKey, null);
+    const parsedGeneratedMs = localCached?.generatedAt ? Date.parse(localCached.generatedAt) : NaN;
+    const lastRefreshedLocalDate =
+      StorageService.load<string | null>(refreshedDateKey, null) ||
+      (Number.isFinite(parsedGeneratedMs) ? getLocalDateKey(parsedGeneratedMs) : null);
+
+    const isFreshForToday =
+      Boolean(localCached) &&
+      localCached!.version === WRAPPED_DATA_VERSION &&
+      lastRefreshedLocalDate === todayLocalKey;
+
+    if (!forceRefresh && isFreshForToday && localCached) {
+      if (
+        !wrapped2026Summary ||
+        wrapped2026Summary.generatedAt !== localCached.generatedAt ||
+        wrapped2026Summary.completedAt !== localCached.completedAt
+      ) {
+        setWrapped2026Summary(localCached);
+      }
+      StorageService.save(refreshedDateKey, todayLocalKey);
+      return localCached;
+    }
+
+    if (localCached && !wrapped2026Summary) {
+      setWrapped2026Summary(localCached);
+    }
+
+    const run = async (): Promise<Wrapped2026Summary | null> => {
+      setIsWrapped2026Loading(true);
+      try {
+        const [remoteLogs, savedRemote, cohortStats] = await Promise.all([
+          isSupabaseConfigured() ? SupabaseService.fetchUserWrappedPlayLogs2026(userId) : Promise.resolve(null),
+          isSupabaseConfigured() ? SupabaseService.fetchWrapped2026Result(userId) : Promise.resolve(null),
+          isSupabaseConfigured() ? SupabaseService.fetchWrapped2026CohortStats() : Promise.resolve(null),
+        ]);
+
+        if (savedRemote?.completedAt && !localCached?.completedAt) {
+          StorageService.save(cacheKey, savedRemote);
+        }
+
+        const existingSaved = savedRemote || localCached;
+
+        if (!tracks || tracks.length === 0) {
+          if (existingSaved) {
+            setWrapped2026Summary(existingSaved);
+            return existingSaved;
+          }
+          return null;
+        }
+
+        const startMs = Date.parse(WRAPPED_PERIOD_START_ISO);
+        const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
+        const userCandidates = new Set([userId, `user_${userId}`]);
+        const localStreamLogs: WrappedPlayLogEvent[] = StorageService.load<UserStreamRecord[]>('huevify_stream_history', [])
+          .filter(entry => {
+            if (!entry?.trackId || !Number.isFinite(entry.timestamp)) return false;
+            if (entry.timestamp < startMs || entry.timestamp >= endMs) return false;
+            if (!entry.userId) return false;
+            return userCandidates.has(entry.userId);
+          })
+          .map(entry => ({ trackId: entry.trackId, timestamp: entry.timestamp }));
+
+        const mergedLogsMap = new Map<string, WrappedPlayLogEvent>();
+        (remoteLogs || []).forEach(ev => {
+          mergedLogsMap.set(`${ev.trackId}:${ev.timestamp}`, ev);
+        });
+        localStreamLogs.forEach(ev => {
+          const k = `${ev.trackId}:${ev.timestamp}`;
+          if (!mergedLogsMap.has(k)) mergedLogsMap.set(k, ev);
+        });
+
+        const likedId = `liked_${userId}`;
+        const likedPl = playlists.find(p => p.id === likedId || (p.id.startsWith('liked') && p.ownerId === userId));
+        const likedTrackIds = likedPl?.tracks || StorageService.load<string[]>(`huevify_liked_${userId}`, []);
+
+        const mergedLogs = Array.from(mergedLogsMap.values());
+        let tracksForWrapped = tracks;
+        if (isSupabaseConfigured() && mergedLogs.length > 0) {
+          const logCounts = new Map<string, number>();
+          mergedLogs.forEach(ev => logCounts.set(ev.trackId, (logCounts.get(ev.trackId) || 0) + 1));
+          const topIds = Array.from(logCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([id]) => id);
+          const candidateTracks = topIds
+            .map(id => tracks.find(t => t.id === id || (t.legacyIds || []).includes(id)))
+            .filter((t): t is Track => Boolean(t && !t.lyrics && (!t.syncedLyrics || t.syncedLyrics.length === 0)));
+          if (candidateTracks.length > 0) {
+            const fetchedLyrics = await Promise.all(
+              candidateTracks.slice(0, 2).map(t =>
+                SupabaseService.fetchLyrics({ hueq: t.hueq, trackId: t.id })
+                  .then(res => ({ id: t.id, res }))
+                  .catch(() => ({ id: t.id, res: null }))
+              )
+            );
+            const patchMap = new Map<string, { lyrics?: string; syncedLyrics?: any }>();
+            fetchedLyrics.forEach(({ id, res }) => {
+              if (res && (res.lyrics || (res.syncedLyrics && res.syncedLyrics.length > 0))) {
+                patchMap.set(id, res);
+              }
+            });
+            if (patchMap.size > 0) {
+              tracksForWrapped = tracks.map(t => {
+                const p = patchMap.get(t.id);
+                return p
+                  ? { ...t, lyrics: p.lyrics || t.lyrics, syncedLyrics: p.syncedLyrics || t.syncedLyrics }
+                  : t;
+              });
+            }
+          }
+        }
+
+        const computed = computeWrapped2026Summary({
+          user: currentUser,
+          logs: mergedLogs,
+          tracks: tracksForWrapped,
+          albums,
+          artistAccounts,
+          playlists,
+          likedTrackIds,
+          likedAlbumIds,
+          followedArtists,
+          getTrackCover,
+          getAlbumCover,
+          getArtistAvatar,
+          existingSnippets: existingSaved?.soundtrackSnippets,
+          existingVersion: existingSaved?.version,
+          cohortStatusCounts: cohortStats,
+        });
+
+        if (existingSaved?.completedAt) {
+          computed.completedAt = existingSaved.completedAt;
+        }
+
+        setWrapped2026Summary(computed);
+        StorageService.save(cacheKey, computed);
+        StorageService.save(refreshedDateKey, getLocalDateKey());
+
+        if (isSupabaseConfigured()) {
+          SupabaseService.saveWrapped2026Result(computed).catch(e =>
+            console.warn('Supabase saveWrapped2026Result background sync failed:', e)
+          );
+        }
+
+        return computed;
+      } catch (e) {
+        console.warn('loadOrComputeWrapped2026 error:', e);
+        return existingSummaryFallback(localCached);
+      } finally {
+        setIsWrapped2026Loading(false);
+        wrappedComputePromiseRef.current = null;
+      }
+    };
+
+    const existingSummaryFallback = (cached: Wrapped2026Summary | null) => {
+      if (cached) setWrapped2026Summary(cached);
+      return cached;
+    };
+
+    const promise = run();
+    wrappedComputePromiseRef.current = promise;
+    return promise;
+  };
+
+  const markWrapped2026Completed = async (): Promise<void> => {
+    if (!currentUser || !wrapped2026Summary) return;
+    if (wrapped2026Summary.completedAt) return;
+    const completedAt = new Date().toISOString();
+    const updated: Wrapped2026Summary = {
+      ...wrapped2026Summary,
+      completedAt,
+    };
+    setWrapped2026Summary(updated);
+    StorageService.save(`huevify_wrapped_2026_${currentUser.id}`, updated);
+    if (isSupabaseConfigured()) {
+      await SupabaseService.saveWrapped2026Result(updated).catch(e =>
+        console.warn('markWrapped2026Completed remote sync failed:', e)
+      );
+    }
+  };
+
+  const saveWrapped2026PlaylistAction = async (): Promise<Playlist | null> => {
+    if (!currentUser || !wrapped2026Summary || wrapped2026Summary.topTracks.length === 0) return null;
+    const trackIds = wrapped2026Summary.topTracks.map(t => t.trackId).slice(0, 50);
+    const coverUrl = wrapped2026Summary.topTracks[0]?.cover || undefined;
+    const playlist = await SupabaseService.saveWrapped2026Playlist(
+      currentUser.id,
+      currentUser.displayName || currentUser.username,
+      currentUser.avatarThumb || currentUser.avatar,
+      trackIds,
+      coverUrl
+    );
+    if (playlist) {
+      const existingIdx = playlists.findIndex(p => p.id === playlist.id);
+      const nextList =
+        existingIdx >= 0
+          ? playlists.map(p => (p.id === playlist.id ? playlist : p))
+          : [...playlists, playlist];
+      syncPlaylists(nextList, playlist);
+      showNotification('Плейлист «YOUR YEAR IN 50 TRACKS» сохранён в медиатеку!', 'success');
+    }
+    return playlist;
+  };
+
+  useEffect(() => {
+    if (!currentUser) {
+      setWrapped2026Summary(null);
+      wrappedAutoOpenCheckedUserRef.current = null;
+      return;
+    }
+    const cached = StorageService.load<Wrapped2026Summary | null>(`huevify_wrapped_2026_${currentUser.id}`, null);
+    setWrapped2026Summary(cached);
+    if (cached) {
+      StorageService.save(`huevify_wrapped_2026_seen_${currentUser.id}`, true);
+    }
+  }, [currentUser?.id]);
+
+  const hasCatalogTracks = tracks.length > 0;
+  const viewTypeRef = useRef(view.type);
+  viewTypeRef.current = view.type;
+
+  useEffect(() => {
+    if (!currentUser || !isInitialized || !hasCatalogTracks || isArtistHubOpen) return;
+    if (pendingDeepLink) return;
+    const userId = currentUser.id;
+    if (wrappedAutoOpenCheckedUserRef.current === userId) return;
+    wrappedAutoOpenCheckedUserRef.current = userId;
+
+    const seenKey = `huevify_wrapped_2026_seen_${userId}`;
+    const cacheKey = `huevify_wrapped_2026_${userId}`;
+    const cached = StorageService.load<Wrapped2026Summary | null>(cacheKey, null);
+    const alreadySeen = StorageService.load<boolean>(seenKey, false) || Boolean(cached);
+
+    if (alreadySeen) {
+      StorageService.save(seenKey, true);
+      if ((!cached || cached.version !== WRAPPED_DATA_VERSION) && isSupabaseConfigured()) {
+        SupabaseService.fetchWrapped2026Result(userId).then(res => {
+          if (res && res.version === WRAPPED_DATA_VERSION) {
+            setWrapped2026Summary(res);
+            StorageService.save(cacheKey, res);
+          }
+        });
+      }
+      return;
+    }
+
+    let active = true;
+    let finished = false;
+    (async () => {
+      if (isSupabaseConfigured()) {
+        const res = await SupabaseService.fetchWrapped2026Result(userId).catch(() => null);
+        if (!active) return;
+        if (res) {
+          if (res.version === WRAPPED_DATA_VERSION) {
+            setWrapped2026Summary(res);
+            StorageService.save(cacheKey, res);
+          }
+          StorageService.save(seenKey, true);
+          finished = true;
+          return;
+        }
+      }
+
+      if (!active) return;
+      finished = true;
+      StorageService.save(seenKey, true);
+      if (viewTypeRef.current !== 'WRAPPED_2026') {
+        openWrapped2026();
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (!finished) {
+        wrappedAutoOpenCheckedUserRef.current = null;
+      }
+    };
+  }, [currentUser?.id, isInitialized, hasCatalogTracks, isArtistHubOpen, pendingDeepLink]);
+
+  useEffect(() => {
+    if (view.type !== 'WRAPPED_2026' || !currentUser || !hasCatalogTracks) return;
+    loadOrComputeWrapped2026();
+  }, [dailyDateKey, view.type, currentUser?.id, hasCatalogTracks]);
+
   if (!isInitialized && currentUser) {
       return <LibraryLoadingScreen />;
   }
@@ -6288,7 +6674,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       shareModalData, openShareModal, closeShareModal, popularMode, setPopularMode,
       setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, setVolume, toggleRepeat, toggleShuffle,
       createPlaylist, editPlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, togglePlaylistSave, toggleLike, isLiked,
-      toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo, reloadArtistAndModerationData
+      toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo, reloadArtistAndModerationData,
+      wrapped2026Summary, isWrapped2026Loading, loadOrComputeWrapped2026, markWrapped2026Completed, saveWrapped2026PlaylistAction, pauseMainPlayerForOverlay, openWrapped2026, exitWrapped2026
     }}>
       {children}
     </StoreContext.Provider>

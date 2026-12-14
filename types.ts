@@ -115,7 +115,291 @@ export type ViewState =
   | { type: 'ARTIST'; id: string }
   | { type: 'ARTIST_DISCOGRAPHY'; id: string }
   | { type: 'CHARTS' }
-  | { type: 'GENRE'; id: string };
+  | { type: 'GENRE'; id: string }
+  | { type: 'WRAPPED_2026' };
+
+export type WrappedSoundStatusId =
+  | 'THE_LOYALIST'
+  | 'THE_DOUBLE_ACT'
+  | 'THE_EXPLORER'
+  | 'THE_REPEAT_OFFENDER'
+  | 'THE_DEEP_CUTS'
+  | 'THE_COLLECTOR'
+  | 'THE_GENRE_HOPPER'
+  | 'THE_CHAMELEON'
+  | 'THE_ALBUM_DWELLER'
+  | 'THE_ALL_ROUNDER';
+
+export type WrappedSoundStatusTier = 'PRIMARY' | 'SECONDARY';
+export type WrappedRarityTier = 'COMMON' | 'UNCOMMON' | 'RARE';
+
+export interface WrappedSoundStatusInfo {
+  id: WrappedSoundStatusId;
+  tier: WrappedSoundStatusTier;
+  codeName: string;
+  titleRu: string;
+  titleEn: string;
+  descriptionRu: string;
+  descriptionEn: string;
+  criteriaRu: string;
+  criteriaEn: string;
+}
+
+export interface WrappedSoundtrackSnippet {
+  screen: number;
+  trackId: string;
+  title: string;
+  artist: string;
+  cover: string;
+  url: string;
+  startSec: number;
+  durationSec: number;
+}
+
+export interface WrappedTrackRankItem {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  cover: string;
+  duration: number;
+  url: string;
+  listens: number;
+  minutes: number;
+  firstListenedAt: number;
+  peakDayCount: number;
+  peakDayKey: string;
+}
+
+export interface WrappedArtistRankItem {
+  name: string;
+  listens: number;
+  minutes: number;
+  sharePercent: number;
+  avatar?: string;
+  isVerified?: boolean;
+  isRegistered?: boolean;
+  topTrackTitle?: string;
+  topTrackCover?: string;
+  uniqueTracksListened: number;
+}
+
+export interface WrappedAlbumRankItem {
+  albumId: string;
+  title: string;
+  artist: string;
+  cover: string;
+  year: number;
+  type: string;
+  listens: number;
+  minutes: number;
+  favoriteTrackTitle: string;
+  uniqueTracksListened: number;
+}
+
+export interface WrappedGenreBreakdownItem {
+  key: string;
+  labelRu: string;
+  labelEn: string;
+  listens: number;
+  minutes: number;
+  percentage: number;
+}
+
+export interface WrappedMonthlyStat {
+  monthIndex: number; // 0-11
+  labelRu: string;
+  labelEn: string;
+  shortRu: string;
+  shortEn: string;
+  listens: number;
+  minutes: number;
+}
+
+export interface WrappedSuperlative {
+  id: string;
+  titleRu: string;
+  titleEn: string;
+  metric: string;
+  detailRu: string;
+  detailEn: string;
+}
+
+export interface Wrapped2026Summary {
+  version: number;
+  year: 2026;
+  userId: string;
+  displayName: string;
+  avatar?: string;
+  generatedAt: string;
+  completedAt?: string;
+  periodStartISO: string;
+  periodEndISO: string;
+  isPartialYear: boolean;
+  hasAnyData: boolean;
+  totalListens: number;
+  matchedListens: number;
+  totalSeconds: number;
+  totalMinutes: number;
+  totalHours: number;
+  uniqueTracksCount: number;
+  uniqueArtistsCount: number;
+  uniqueAlbumsCount: number;
+  uniqueGenresCount: number;
+  activeDaysCount: number;
+  longestStreakDays: number;
+  longestStreakStartKey: string | null;
+  longestStreakEndKey: string | null;
+  firstPlay: {
+    trackId: string;
+    title: string;
+    artist: string;
+    album: string;
+    cover: string;
+    timestamp: number;
+  } | null;
+  peakMonth: WrappedMonthlyStat | null;
+  monthlyBreakdown: WrappedMonthlyStat[];
+  peakDay: {
+    dateKey: string;
+    listens: number;
+    minutes: number;
+  } | null;
+  timeOfDay: {
+    morning: number;
+    afternoon: number;
+    evening: number;
+    night: number;
+    dominantBucket: 'morning' | 'afternoon' | 'evening' | 'night';
+  };
+  weekdayVsWeekend: {
+    weekday: number;
+    weekend: number;
+  };
+  topGenres: WrappedGenreBreakdownItem[];
+  soundStatus: {
+    qualified: boolean;
+    primary: WrappedSoundStatusInfo | null;
+    secondary: WrappedSoundStatusInfo | null;
+    metrics: {
+      topArtistShare: number;
+      top2ArtistsShare: number;
+      uniqueArtists: number;
+      uniqueTracks: number;
+      repeatRatio: number;
+      top3TracksShare: number;
+      albumFocusShare: number;
+      genreSwitchMonths: number;
+    };
+    cohortRarity: {
+      tier: WrappedRarityTier;
+      percent: number;
+      sampleSize: number;
+    } | null;
+  };
+  discoveredArtistsCount: number;
+  topArtists: WrappedArtistRankItem[];
+  allArtists?: WrappedArtistRankItem[];
+  topTracks: WrappedTrackRankItem[];
+  top50PlaylistId: string;
+  top50SharePercent: number;
+  topAlbums: WrappedAlbumRankItem[];
+  obsession: {
+    peakTrackDay: {
+      trackId: string;
+      title: string;
+      artist: string;
+      cover: string;
+      dateKey: string;
+      count: number;
+    } | null;
+    repeatListens: number;
+    firstTimeListens: number;
+    repeatRatePercent: number;
+  };
+  curatorStats: {
+    likedTracksCount: number;
+    likedAlbumsCount: number;
+    followedArtistsCount: number;
+    createdPlaylistsCount: number;
+    topTracksLikedCount: number;
+  };
+  eraTaste: {
+    releaseYear2026Share: number;
+    catalogBefore2026Share: number;
+    topReleaseYear: number | null;
+    freshDropCount: number;
+    dayOneDrops: Array<{ title: string; artist: string; albumTitle: string; cover?: string }>;
+  };
+  auraPalette: {
+    primaryRgb: [number, number, number];
+    secondaryRgb: [number, number, number];
+    moodRu: string;
+    moodEn: string;
+  };
+  explicitProfile?: {
+    explicitListens: number;
+    cleanListens: number;
+    explicitPercent: number;
+    cleanPercent: number;
+    uniqueExplicitTracks: number;
+  };
+  collabProfile?: {
+    collabListens: number;
+    soloListens: number;
+    collabPercent: number;
+    uniqueCollabTracks: number;
+    topCollabTrack: {
+      trackId: string;
+      title: string;
+      artistLine: string;
+      artists: string[];
+      cover: string;
+      listens: number;
+      minutes: number;
+    } | null;
+  };
+  lyricHighlight?: {
+    trackId: string;
+    title: string;
+    artist: string;
+    cover: string;
+    prevLine?: string;
+    mainLine: string;
+    nextLine?: string;
+    isSynced: boolean;
+  } | null;
+  durationProfile?: {
+    avgDurationSec: number;
+    shortListensPercent: number;
+    midListensPercent: number;
+    longListensPercent: number;
+    shortestTrack: {
+      trackId: string;
+      title: string;
+      artist: string;
+      cover: string;
+      duration: number;
+    } | null;
+    longestTrack: {
+      trackId: string;
+      title: string;
+      artist: string;
+      cover: string;
+      duration: number;
+    } | null;
+  };
+  communityStats?: {
+    topTrackGlobalRank: number | null;
+    totalCatalogTracks: number;
+    topTrackGlobalPlays: number;
+    topTrackUserSharePercent: number;
+    tasteUniquenessPercent: number;
+    hiddenGemsCount: number;
+  };
+  superlatives: WrappedSuperlative[];
+  soundtrackSnippets: Record<string, WrappedSoundtrackSnippet>;
+}
 
 export enum PlayMode {
   OFF = 'OFF',

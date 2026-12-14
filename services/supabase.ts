@@ -1,7 +1,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest } from '../types';
+import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest, Wrapped2026Summary, WrappedSoundtrackSnippet } from '../types';
 import { FilebaseService } from './filebase';
 import { StorageService } from './storage';
+import { WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO } from '../utils/wrapped2026';
 
 const metaEnv = (import.meta as any).env || {};
 const supabaseUrl = (metaEnv.VITE_SUPABASE_URL || 'https://kzcxbokjnbafaozcmjjg.supabase.co') as string | undefined;
@@ -109,6 +110,8 @@ const releaseRequestFromRow = (row: any): ReleaseRequest => ({
 });
 
 const inFlightRequests = new Map<string, Promise<unknown>>();
+let wrappedDedicatedTablesAvailable: boolean | null = null;
+let wrappedCohortRpcAvailable: boolean | null = null;
 const LYRICS_CACHE_HIT_TTL_MS = 6 * 60 * 60 * 1000;
 const LYRICS_CACHE_MISS_TTL_MS = 30 * 60 * 1000;
 const lyricsMemoryCache = new Map<string, { cachedAt: number; value: { lyrics?: string; syncedLyrics?: LyricsLine[] } | null }>();
@@ -3140,5 +3143,245 @@ return null;
       console.warn('Supabase fetchAllTrackLyrics failed:', e);
       return {};
     }
-  }
+  },
+
+  // --- HUEVIFY WRAPPED 2026 ---
+  async fetchUserWrappedPlayLogs2026(userId: string): Promise<Array<{ trackId: string; timestamp: number }> | null> {
+    if (!supabase || !userId) return null;
+    return dedupeRequest(`wrapped2026:logs:${userId}`, async () => {
+      try {
+        const candidateUserIds = Array.from(
+          new Set([
+            userId,
+            userId.startsWith('user_') ? `user_${userId}` : `user_${userId}`,
+          ])
+        );
+        const pageSize = 1000;
+        const maxPages = 50;
+        const results: Array<{ trackId: string; timestamp: number }> = [];
+
+        for (let page = 0; page < maxPages; page++) {
+          const from = page * pageSize;
+          const to = from + pageSize - 1;
+          const { data, error } = await supabase
+            .from('track_play_logs')
+            .select('track_id, created_at')
+            .in('user_id', candidateUserIds)
+            .gte('created_at', WRAPPED_PERIOD_START_ISO)
+            .lt('created_at', WRAPPED_PERIOD_END_ISO)
+            .order('created_at', { ascending: true })
+            .range(from, to);
+
+          if (error) {
+            console.warn('Supabase fetchUserWrappedPlayLogs2026 error:', error.message);
+            return page === 0 ? null : results;
+          }
+
+          const rows = data || [];
+          for (const r of rows) {
+            if (!r?.track_id || !r?.created_at) continue;
+            const ts = Date.parse(r.created_at);
+            if (!Number.isFinite(ts)) continue;
+            results.push({ trackId: String(r.track_id), timestamp: ts });
+          }
+
+          if (rows.length < pageSize) break;
+        }
+        return results;
+      } catch (e) {
+        console.warn('Supabase fetchUserWrappedPlayLogs2026 failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async fetchWrapped2026CohortStats(): Promise<Record<string, number> | null> {
+    if (!supabase || wrappedCohortRpcAvailable === false) return null;
+    return dedupeRequest('wrapped2026:cohort_stats', async () => {
+      try {
+        const { data, error } = await supabase.rpc('fetch_wrapped_2026_cohort_stats');
+        if (error) {
+          const msg = `${error.code || ''} ${error.message || ''}`.toLowerCase();
+          if (error.code === 'PGRST202' || error.code === '42883' || msg.includes('could not find') || msg.includes('does not exist')) {
+            wrappedCohortRpcAvailable = false;
+          }
+          return null;
+        }
+        wrappedCohortRpcAvailable = true;
+        const map: Record<string, number> = {};
+        (data || []).forEach((row: any) => {
+          if (row?.sound_status) {
+            map[String(row.sound_status)] = Number(row.listener_count) || 0;
+          }
+        });
+        return map;
+      } catch {
+        return null;
+      }
+    });
+  },
+
+  async fetchWrapped2026Result(userId: string): Promise<Wrapped2026Summary | null> {
+    if (!supabase || !userId) return null;
+    return dedupeRequest(`wrapped2026:result:${userId}`, async () => {
+      try {
+        if (wrappedDedicatedTablesAvailable !== false) {
+          const { data, error } = await supabase
+            .from('wrapped_listener_results')
+            .select('summary_data, completed_at')
+            .eq('user_id', userId)
+            .eq('year', 2026)
+            .maybeSingle();
+
+          if (!error && data?.summary_data) {
+            wrappedDedicatedTablesAvailable = true;
+            const summary = data.summary_data as Wrapped2026Summary;
+            if (data.completed_at && !summary.completedAt) {
+              summary.completedAt = data.completed_at;
+            }
+            return summary;
+          }
+          if (error) {
+            const msg = `${error.code || ''} ${error.message || ''}`.toLowerCase();
+            if (error.code === 'PGRST205' || error.code === '42P01' || msg.includes('could not find') || msg.includes('does not exist')) {
+              wrappedDedicatedTablesAvailable = false;
+            }
+          } else if (wrappedDedicatedTablesAvailable === null) {
+            wrappedDedicatedTablesAvailable = true;
+          }
+        }
+
+        const prefs = await this.fetchUserPreferences(userId);
+        const saved = prefs?.settings?.wrapped_2026;
+        if (saved && typeof saved === 'object' && saved.userId === userId && saved.year === 2026) {
+          return saved as Wrapped2026Summary;
+        }
+        return null;
+      } catch (e) {
+        console.warn('Supabase fetchWrapped2026Result failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async saveWrapped2026Result(summary: Wrapped2026Summary): Promise<boolean> {
+    if (!supabase || !summary?.userId) return false;
+    try {
+      let dedicatedOk = false;
+      if (wrappedDedicatedTablesAvailable !== false) {
+        const { error } = await supabase.from('wrapped_listener_results').upsert(
+          {
+            id: `wrapped_2026_${summary.userId}`,
+            user_id: summary.userId,
+            year: 2026,
+            sound_status: summary.soundStatus?.primary?.id || null,
+            summary_data: summary,
+            completed_at: summary.completedAt || null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id,year' }
+        );
+        if (!error) {
+          wrappedDedicatedTablesAvailable = true;
+          dedicatedOk = true;
+          // Persist frozen soundtrack snippet definitions
+          await supabase.from('wrapped_soundtrack').upsert(
+            {
+              id: `wrapped_soundtrack_2026_${summary.userId}`,
+              user_id: summary.userId,
+              year: 2026,
+              snippets: summary.soundtrackSnippets || {},
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'user_id,year' }
+          );
+        } else {
+          const msg = `${error.code || ''} ${error.message || ''}`.toLowerCase();
+          if (error.code === 'PGRST205' || error.code === '42P01' || msg.includes('could not find') || msg.includes('does not exist')) {
+            wrappedDedicatedTablesAvailable = false;
+          }
+        }
+      }
+
+      // Always mirror cleanly into user_preferences.settings.wrapped_2026 so cross-device persistence works even without dedicated SQL migration
+      const { data: existingRow } = await supabase
+        .from('user_preferences')
+        .select('settings')
+        .eq('user_id', summary.userId)
+        .maybeSingle();
+
+      const prevSettings =
+        existingRow?.settings && typeof existingRow.settings === 'object' ? existingRow.settings : {};
+
+      const { error: prefsErr } = await supabase.from('user_preferences').upsert(
+        {
+          user_id: summary.userId,
+          settings: {
+            ...prevSettings,
+            wrapped_2026: summary,
+          },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+
+      return dedicatedOk || !prefsErr;
+    } catch (e) {
+      console.warn('Supabase saveWrapped2026Result failed:', e);
+      return false;
+    }
+  },
+
+  async saveWrapped2026Playlist(
+    userId: string,
+    displayName: string,
+    avatar: string | undefined,
+    trackIds: string[],
+    coverUrl?: string
+  ): Promise<Playlist | null> {
+    if (!userId || !Array.isArray(trackIds) || trackIds.length === 0) return null;
+    const playlistId = `wrapped_2026_${userId}`;
+    const cleanIds = Array.from(new Set(trackIds)).slice(0, 50);
+    const playlist: Playlist = {
+      id: playlistId,
+      name: 'YOUR YEAR IN 50 TRACKS',
+      description: 'Huevify Wrapped 2026 — ваши главные 50 треков года',
+      customCover: coverUrl,
+      tracks: cleanIds,
+      isSystem: false,
+      ownerId: userId,
+      isPublic: false,
+      creatorName: displayName,
+      creatorAvatar: avatar,
+      savedBy: [],
+    };
+
+    if (!supabase) return playlist;
+    try {
+      await this.savePlaylist(playlist);
+      if (wrappedDedicatedTablesAvailable !== false) {
+        const { error } = await supabase.from('wrapped_listener_playlists').upsert(
+          {
+            id: `wrapped_pl_2026_${userId}`,
+            user_id: userId,
+            year: 2026,
+            playlist_id: playlistId,
+            track_ids: cleanIds,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id,year' }
+        );
+        if (error) {
+          const msg = `${error.code || ''} ${error.message || ''}`.toLowerCase();
+          if (error.code === 'PGRST205' || error.code === '42P01' || msg.includes('could not find') || msg.includes('does not exist')) {
+            wrappedDedicatedTablesAvailable = false;
+          }
+        }
+      }
+      return playlist;
+    } catch (e) {
+      console.warn('Supabase saveWrapped2026Playlist failed:', e);
+      return playlist;
+    }
+  }
 };

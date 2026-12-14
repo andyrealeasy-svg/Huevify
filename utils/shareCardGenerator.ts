@@ -104,7 +104,7 @@ function drawFallbackLogo(ctx: CanvasRenderingContext2D, cx: number, cy: number,
   ctx.fillStyle = '#1e3a8a';
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.font = '900 30px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.font = '900 30px "Inter", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('H', cx, cy + 1);
@@ -238,7 +238,7 @@ export async function generateShareCardBlob(options: ShareCardOptions): Promise<
   // Release Title
   ctx.save();
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 54px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = 'bold 54px "Inter", system-ui, -apple-system, sans-serif';
   ctx.textBaseline = 'middle';
   const fittedTitle = fitText(ctx, title || 'Без названия', coverSize);
   ctx.fillText(fittedTitle, textX, titleY);
@@ -246,7 +246,7 @@ export async function generateShareCardBlob(options: ShareCardOptions): Promise<
   // Artist Name
   const artistY = titleY + 58;
   ctx.fillStyle = '#a1a1aa';
-  ctx.font = '600 38px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = '600 38px "Inter", system-ui, -apple-system, sans-serif';
   const fittedArtist = fitText(ctx, artist || 'Артист', coverSize);
   ctx.fillText(fittedArtist, textX, artistY);
   ctx.restore();
@@ -294,7 +294,7 @@ export async function generateShareCardBlob(options: ShareCardOptions): Promise<
   ctx.save();
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 44px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+  ctx.font = 'bold 44px "Inter", system-ui, -apple-system, sans-serif';
   ctx.textBaseline = 'middle';
   ctx.fillText('Huevify', logoCenterX + logoRadius + 18, logoCenterY);
   ctx.restore();
@@ -335,7 +335,7 @@ function drawFallbackCover(
   ctx.fillRect(x, y, size, size);
 
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 120px "Plus Jakarta Sans", sans-serif';
+  ctx.font = 'bold 120px "Inter", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const initial = (title || 'H').charAt(0).toUpperCase();

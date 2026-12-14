@@ -18,6 +18,17 @@ const formatPlays = (plays?: number) => {
   return new Intl.NumberFormat('en-US').format(plays || 0);
 };
 
+const formatPersonalPlaysRu = (count: number) => {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  let word = 'прослушиваний';
+  if (mod100 < 11 || mod100 > 14) {
+    if (mod10 === 1) word = 'прослушивание';
+    else if (mod10 >= 2 && mod10 <= 4) word = 'прослушивания';
+  }
+  return `${count.toLocaleString('ru-RU')} ${word}`;
+};
+
 const getChartRankChange = (track: Track, index?: number): 'UP' | 'DOWN' | 'SAME' | 'NEW' => {
   const chartTrack = track as any;
   if (chartTrack.rankChange) {
@@ -51,6 +62,7 @@ interface TrackRowProps {
   contextPlaylistId?: string;
   customCover?: string;
   showDailyPlays?: boolean;
+  personalPlaysCount?: number;
   disabled?: boolean;
   hideMetadata?: boolean;
   onRemoveFromPlaylist?: () => void;
@@ -65,6 +77,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   contextPlaylistId,
   customCover,
   showDailyPlays = false,
+  personalPlaysCount,
   disabled = false,
   hideMetadata = false,
   onRemoveFromPlaylist,
@@ -190,9 +203,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   };
 
   // Play count string
-  const playsCountDisplay = showDailyPlays
-    ? (track.dailyPlays !== undefined ? `+${track.dailyPlays.toLocaleString()} ${t('perDay', 'за день')}` : formatPlays(track.plays))
-    : formatPlays(track.plays);
+  const playsCountDisplay =
+    personalPlaysCount !== undefined
+      ? formatPersonalPlaysRu(personalPlaysCount)
+      : showDailyPlays
+      ? (track.dailyPlays !== undefined ? `+${track.dailyPlays.toLocaleString()} ${t('perDay', 'за день')}` : formatPlays(track.plays))
+      : formatPlays(track.plays);
 
   const rankChange = showDailyPlays && index !== undefined ? getChartRankChange(track, index) : null;
 
@@ -350,8 +366,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 </div>
 
                 {/* Mobile Plays counter */}
-                <span className="md:hidden text-secondary/60 shrink-0">
-                  • {showDailyPlays ? `+${track.dailyPlays?.toLocaleString() || 0}` : formatPlays(track.plays)}
+                <span className={`md:hidden shrink-0 ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary/60'}`}>
+                  • {personalPlaysCount !== undefined
+                    ? `${personalPlaysCount} просл.`
+                    : showDailyPlays
+                    ? `+${track.dailyPlays?.toLocaleString() || 0}`
+                    : formatPlays(track.plays)}
                 </span>
               </>
             )}
@@ -360,7 +380,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </div>
 
       {/* 3. Plays Column (Desktop) */}
-      <div className="hidden md:block text-sm text-secondary truncate font-normal">
+      <div className={`hidden md:block text-sm truncate tabular-nums ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary font-normal'}`}>
         {isRowDisabled ? '—' : playsCountDisplay}
       </div>
 
