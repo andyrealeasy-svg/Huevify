@@ -25,6 +25,7 @@ export interface Track {
   duration: number; // in seconds
   url: string; // audio source
   plays: number;
+  playsConfirmed?: boolean;
   genre: string; // New field for recommendations
   explicit?: boolean;
   feat?: string;

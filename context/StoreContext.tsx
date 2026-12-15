@@ -5,7 +5,7 @@ import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
 import { getTelegramStartParam, decodeTelegramStartParam } from '../utils/telegramShare.ts';
 import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs, getLocalDateKey, getLocalDayStartMs, getNextLocalMidnightMs, getGlobalNowMs, isGlobalTimeSynced, syncGlobalServerTime, subscribeGlobalTimeSync } from '../utils/dateUtils.ts';
-import { computeWrapped2026Summary, WRAPPED_DATA_VERSION, WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO, WrappedPlayLogEvent } from '../utils/wrapped2026.ts';
+import { computeWrapped2026Summary, isWrapped2026SummaryFinalized, WRAPPED_DATA_VERSION, WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO, WrappedPlayLogEvent } from '../utils/wrapped2026.ts';
 import { LibraryLoadingScreen } from '../components/Skeleton.tsx';
 
 export interface RecentContextItem {
@@ -24,9 +24,12 @@ export interface ShareModalData {
   artistName?: string;
 }
 
+export type StatsLoadStatus = 'loading' | 'ready' | 'error';
+
 interface ArtistStats {
   monthlyPlays: number;
   globalRank: number;
+  status: StatsLoadStatus;
 }
 
 const comparePlaylistsById = (left: Playlist, right: Playlist) => left.id.localeCompare(right.id);
@@ -52,6 +55,8 @@ const migrateLegacyPlaylistTracks = (playlists: Playlist[], tracks: Track[]): Pl
 };
 const MONTHLY_PLAY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MONTHLY_PLAY_CACHE_KEY = 'huevify_monthly_track_plays_v2';
+const TRACK_PLAYS_SYNC_AT_KEY = 'huevify_sync_track_plays_at_v2';
+const TRACK_PLAYS_CURSOR_KEY = 'huevify_track_plays_cursor_v2';
 const TRACK_PLAY_LOG_OUTAGE_START = Date.UTC(2026, 10, 21);
 const TRACK_PLAY_LOG_OUTAGE_END = Date.UTC(2026, 11, 10);
 
@@ -603,6 +608,7 @@ interface StoreContextType {
 
   // Daily Chart
   dailyChart: DailyChartTrack[];
+  trackPlaysStatus: StatsLoadStatus;
   
   // Cover Management
   getAlbumCover: (albumId: string) => string;
@@ -787,12 +793,33 @@ const LEGACY_TRACK_IDS_BY_HUEQ: Record<string, string[]> = {
     '782BK1': ['dist_trk_rel_1792097971231_0']
 };
 
-const getPlaysForTrack = (track: Track, plays: Record<string, number>): number =>
-    Math.max(
+const hasConfirmedV2PlaysCache = (): boolean =>
+    StorageService.load<number>(TRACK_PLAYS_SYNC_AT_KEY, 0) > 0 &&
+    StorageService.load<string>(TRACK_PLAYS_CURSOR_KEY, '') !== '';
+
+const hasPlayEntryForTrack = (track: Track, plays: Record<string, number>): boolean => {
+    if (plays[track.id] !== undefined) return true;
+    if ((track.legacyIds || []).some(id => plays[id] !== undefined)) return true;
+    const hueqCode = (track.hueq || '').trim().toUpperCase();
+    if (hueqCode) {
+        if (plays[hueqCode] !== undefined) return true;
+        const hueqCanonicalId = getTrackIdFromHueq(hueqCode);
+        if (plays[hueqCanonicalId] !== undefined) return true;
+    }
+    return false;
+};
+
+const getPlaysForTrack = (track: Track, plays: Record<string, number>): number => {
+    const hueqCode = (track.hueq || '').trim().toUpperCase();
+    const hueqCanonicalId = hueqCode ? getTrackIdFromHueq(hueqCode) : '';
+    return Math.max(
         track.plays || 0,
         plays[track.id] || 0,
-        ...(track.legacyIds || []).map(id => plays[id] || 0)
+        ...(track.legacyIds || []).map(id => plays[id] || 0),
+        hueqCode ? (plays[hueqCode] || 0) : 0,
+        hueqCanonicalId ? (plays[hueqCanonicalId] || 0) : 0
     );
+};
 
 const canonicalizeDailyPlays = (plays: Record<string, number>, availableTracks: Track[]): Record<string, number> => {
     const canonical = { ...plays };
@@ -1068,6 +1095,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [monthlyTrackPlays, setMonthlyTrackPlays] = useState<Record<string, number>>(() => {
     const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
     return cached?.plays || getLocalMonthlyTrackPlays();
+  });
+  const [trackPlaysStatus, setTrackPlaysStatus] = useState<StatsLoadStatus>(() => {
+    if (!isSupabaseConfigured()) return 'ready';
+    return hasConfirmedV2PlaysCache() ? 'ready' : 'loading';
+  });
+  const [monthlyPlaysStatus, setMonthlyPlaysStatus] = useState<StatsLoadStatus>(() => {
+    if (!isSupabaseConfigured()) return 'ready';
+    const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
+    return cached && cached.cachedAt > 0 ? 'ready' : 'loading';
   });
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [isSupabaseConnected, setIsSupabaseConnected] = useState<boolean>(isSupabaseConfigured());
@@ -1577,23 +1613,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 
       const currentSlot = getCurrentQuarterHourSlotMs();
-      const lastSync = StorageService.load<number>('huevify_sync_track_plays_at', 0);
-      if (lastSync >= currentSlot) return;
+      const lastSync = StorageService.load<number>(TRACK_PLAYS_SYNC_AT_KEY, 0);
+      const hasV2 = hasConfirmedV2PlaysCache();
+      if (hasV2 && lastSync >= currentSlot) return;
+
+      if (!hasV2) {
+        setTrackPlaysStatus('loading');
+      }
 
       try {
         const stored = StorageService.load<Record<string, number>>('huevify_plays', {});
-        const synced = await SupabaseService.syncTrackPlaysIncremental(stored);
-        if (!active || !synced) return;
-        StorageService.save('huevify_sync_track_plays_at', Date.now());
-        if (synced.changed) {
-          StorageService.save('huevify_plays', synced.plays);
-          setTracks(prev => prev.map(t => ({
-            ...t,
-            plays: getPlaysForTrack(t, synced.plays)
-          })));
+        const synced = await SupabaseService.syncTrackPlaysIncremental(hasV2 ? stored : {});
+        if (!active) return;
+        if (!synced) {
+          if (!hasConfirmedV2PlaysCache()) {
+            setTrackPlaysStatus('error');
+          }
+          return;
         }
+        StorageService.save(TRACK_PLAYS_SYNC_AT_KEY, Date.now());
+        setTrackPlaysStatus('ready');
+        const nextPlays = synced.plays;
+        StorageService.save('huevify_plays', nextPlays);
+        setTracks(prev => prev.map(t => ({
+          ...t,
+          plays: getPlaysForTrack(t, nextPlays),
+          playsConfirmed: true
+        })));
       } catch (e) {
         console.warn("Background track plays sync error:", e);
+        if (active && !hasConfirmedV2PlaysCache()) {
+          setTrackPlaysStatus('error');
+        }
       }
     };
 
@@ -1613,6 +1664,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     scheduleNextSlot();
+    window.addEventListener('online', syncPlaysIfSlotStale);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
@@ -1620,6 +1672,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       active = false;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.removeEventListener('online', syncPlaysIfSlotStale);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -1627,10 +1680,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [currentUser?.id]); 
 
   // --- Logic to Refresh Library (Merge Static + Dynamic Data) ---
-  const refreshLibrary = (requests: ReleaseRequest[], storedPlays?: Record<string, number>) => {
+  const refreshLibrary = (
+    requests: ReleaseRequest[],
+    storedPlays?: Record<string, number>,
+    options?: { playsConfirmed?: boolean }
+  ) => {
       try {
           const { tracks: initialTracks, albums: initialAlbums } = generateInitialData();
-          const plays = storedPlays || StorageService.load<Record<string, number>>('huevify_plays', {});
+          const plays: Record<string, number> = {
+              ...(storedPlays || StorageService.load<Record<string, number>>('huevify_plays', {}))
+          };
           const loadedDeletedLegacyAlbums = StorageService.load<string[]>('huevify_deleted_legacy', []);
           const deletedLegacyAlbums = Array.isArray(loadedDeletedLegacyAlbums) ? loadedDeletedLegacyAlbums : [];
           
@@ -2048,16 +2107,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               }
           });
 
+          const isV2Synced = !isSupabaseConfigured() || Boolean(options?.playsConfirmed) || hasConfirmedV2PlaysCache();
           const tracksWithPlays = uniqueTracks.map(t => {
               const code = (t.hueq || '').trim().toUpperCase();
-              let effectivePlays = plays[t.id] !== undefined ? plays[t.id] : (t.plays || 0);
+              const hueqCanonicalId = code ? getTrackIdFromHueq(code) : '';
+              let effectivePlays = Math.max(
+                  t.plays || 0,
+                  plays[t.id] || 0,
+                  ...(t.legacyIds || []).map(id => plays[id] || 0),
+                  code ? (plays[code] || 0) : 0,
+                  hueqCanonicalId ? (plays[hueqCanonicalId] || 0) : 0
+              );
               if (code && finalHueqPlaysMap.has(code)) {
                   effectivePlays = Math.max(effectivePlays, finalHueqPlaysMap.get(code)!);
               }
-              plays[t.id] = effectivePlays;
+              const hadStoredEntry = hasPlayEntryForTrack(t, plays);
+              const isConfirmed = isV2Synced || hadStoredEntry || effectivePlays > 0 || Boolean(t.playsConfirmed);
+              if (isConfirmed) {
+                  plays[t.id] = effectivePlays;
+              }
               return {
                   ...t,
-                  plays: effectivePlays
+                  plays: effectivePlays,
+                  playsConfirmed: isConfirmed
               };
           });
 
@@ -2137,6 +2209,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // Initial Lib Refresh from IndexedDB/localStorage cache
         refreshLibrary(savedReleaseRequests);
+        if (!isSupabaseConfigured() || hasConfirmedV2PlaysCache()) {
+          setTrackPlaysStatus('ready');
+        } else {
+          setTrackPlaysStatus('loading');
+        }
+        const cachedMonthly = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
+        if (!isSupabaseConfigured() || (cachedMonthly && cachedMonthly.cachedAt > 0)) {
+          setMonthlyPlaysStatus('ready');
+        } else {
+          setMonthlyPlaysStatus('loading');
+        }
 
         // Load Local Playlists
         const savedPlaylists = StorageService.load<Playlist[]>('huevify_playlists', []);
@@ -2232,11 +2315,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const localDailyChart = StorageService.load<DailyChartTrack[]>('huevify_daily_chart', []);
 
         const currentQuarterSlot = getCurrentQuarterHourSlotMs();
+        const hasV2PlaysCache = hasConfirmedV2PlaysCache();
         const freshModerator = isFresh('moderator_exists', 6 * 60 * 60 * 1000);
         const freshTrackPlays =
+          hasV2PlaysCache &&
           Object.keys(localPlays).length > 0 &&
-          StorageService.load<number>('huevify_sync_track_plays_at', 0) >= currentQuarterSlot;
+          StorageService.load<number>(TRACK_PLAYS_SYNC_AT_KEY, 0) >= currentQuarterSlot;
         const freshDailyChart = localDailyChart.length > 0 && isFresh('daily_chart', 15 * 60 * 1000);
+
+        if (!hasV2PlaysCache) {
+          setTrackPlaysStatus('loading');
+        }
 
         const sessionArtist = StorageService.load<ArtistAccount | null>('huevify_current_artist', null);
         const sessionMod = StorageService.load<ModeratorAccount | null>('huevify_current_moderator', null);
@@ -2258,7 +2347,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           SupabaseService.syncArtistCatalog(savedArtistAccounts, artistCursor),
           SupabaseService.syncPlaylistCatalog(initialPlaylists, playlistCursor, activeUserId),
           freshModerator ? Promise.resolve(null) : SupabaseService.checkModeratorExists(),
-          freshTrackPlays ? Promise.resolve(null) : SupabaseService.syncTrackPlaysIncremental(localPlays),
+          freshTrackPlays ? Promise.resolve(null) : SupabaseService.syncTrackPlaysIncremental(hasV2PlaysCache ? localPlays : {}),
           freshDailyChart
             ? Promise.resolve({
                 chart: localDailyChart,
@@ -2274,12 +2363,44 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         // Sync track plays incrementally
         const mergedPlays: Record<string, number> = { ...localPlays };
+        let playsSyncedSuccessfully = freshTrackPlays;
+        let playsDidChange = false;
+
         if (remotePlaysSync) {
           Object.entries(remotePlaysSync.plays).forEach(([tid, count]) => {
             mergedPlays[tid] = Math.max(mergedPlays[tid] || 0, count);
           });
           StorageService.save('huevify_plays', mergedPlays);
-          StorageService.save('huevify_sync_track_plays_at', Date.now());
+          StorageService.save(TRACK_PLAYS_SYNC_AT_KEY, Date.now());
+          setTrackPlaysStatus('ready');
+          playsSyncedSuccessfully = true;
+          playsDidChange = remotePlaysSync.changed || !hasV2PlaysCache;
+        } else if (freshTrackPlays && remoteCatalog !== null && remoteCatalog.changed) {
+          // If catalog updated inside current slot, fetch delta once for any newly introduced tracks
+          const hasUnseenTracks = remoteCatalog.releases.some(req =>
+            (req.tracks || []).some((dt, idx) => {
+              const code = (dt.existingHueq || dt.generatedHueq || (dt as any).hueq || '').trim().toUpperCase();
+              const tid = dt.id || (code ? getTrackIdFromHueq(code) : `dist_trk_${req.id}_${idx}`);
+              return mergedPlays[tid] === undefined;
+            })
+          );
+          if (hasUnseenTracks) {
+            const deltaForNewReleases = await SupabaseService.syncTrackPlaysIncremental(mergedPlays);
+            if (!isMounted) return;
+            if (deltaForNewReleases) {
+              Object.entries(deltaForNewReleases.plays).forEach(([tid, count]) => {
+                mergedPlays[tid] = Math.max(mergedPlays[tid] || 0, count);
+              });
+              StorageService.save('huevify_plays', mergedPlays);
+              StorageService.save(TRACK_PLAYS_SYNC_AT_KEY, Date.now());
+              playsDidChange = playsDidChange || deltaForNewReleases.changed;
+            }
+          }
+          setTrackPlaysStatus('ready');
+        } else if (freshTrackPlays) {
+          setTrackPlaysStatus('ready');
+        } else if (!hasConfirmedV2PlaysCache()) {
+          setTrackPlaysStatus('error');
         }
 
         if (remoteDailyChart && Array.isArray(remoteDailyChart.chart) && remoteDailyChart.chart.length > 0) {
@@ -2310,9 +2431,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setReleaseRequests(filtered);
           StorageService.save('huevify_release_requests', filtered);
           StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
-          refreshLibrary(filtered, mergedPlays);
-        } else if (remotePlaysSync?.changed) {
-          refreshLibrary(savedReleaseRequests, mergedPlays);
+          refreshLibrary(filtered, mergedPlays, { playsConfirmed: playsSyncedSuccessfully });
+        } else if (playsDidChange) {
+          refreshLibrary(savedReleaseRequests, mergedPlays, { playsConfirmed: playsSyncedSuccessfully });
+        } else if (!hasV2PlaysCache && playsSyncedSuccessfully) {
+          refreshLibrary(savedReleaseRequests, mergedPlays, { playsConfirmed: true });
         }
 
         if (remoteArtistCatalog !== null && remoteArtistCatalog.changed) {
@@ -2389,6 +2512,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } catch (supaErr) {
         console.warn("Supabase initial sync error:", supaErr);
+        if (isMounted && !hasConfirmedV2PlaysCache()) {
+          setTrackPlaysStatus('error');
+        }
       } finally {
         if (isMounted) {
           setCloudCatalogSyncedUserId(activeUserId);
@@ -4350,17 +4476,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const currentSlot = getCurrentQuarterHourSlotMs();
       const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
-      if (cached && cached.cachedAt >= currentSlot) return;
+      if (cached && cached.cachedAt >= currentSlot) {
+        setMonthlyPlaysStatus('ready');
+        return;
+      }
+
+      if (!cached || cached.cachedAt <= 0) {
+        setMonthlyPlaysStatus('loading');
+      }
 
       const from = new Date(getMonthlyPlayWindowStart(Date.now()));
       const monthlyPlays = await SupabaseService.fetchDailyPlaysSince(from.toISOString());
-      if (!active || monthlyPlays === null) return;
+      if (!active) return;
+      if (monthlyPlays === null) {
+        if (!cached || cached.cachedAt <= 0) {
+          setMonthlyPlaysStatus('error');
+        }
+        return;
+      }
 
       const nextCache: CachedMonthlyTrackPlays = {
         cachedAt: Date.now(),
         plays: monthlyPlays
       };
       setMonthlyTrackPlays(monthlyPlays);
+      setMonthlyPlaysStatus('ready');
       StorageService.save(MONTHLY_PLAY_CACHE_KEY, nextCache);
     };
 
@@ -4372,6 +4512,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           await refreshMonthlyTrackPlays();
         } catch (error) {
           console.warn('Failed to refresh 30-day artist play counts:', error);
+          const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
+          if (active && (!cached || cached.cachedAt <= 0)) {
+            setMonthlyPlaysStatus('error');
+          }
         }
         scheduleNextSlot();
       }, delay);
@@ -4385,10 +4529,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
+    const handleOnline = () => {
+      refreshMonthlyTrackPlays().catch(error => {
+        console.warn('Failed to refresh 30-day artist play counts:', error);
+      });
+    };
+
     refreshMonthlyTrackPlays().catch(error => {
       console.warn('Failed to refresh 30-day artist play counts:', error);
+      const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
+      if (active && (!cached || cached.cachedAt <= 0)) {
+        setMonthlyPlaysStatus('error');
+      }
     });
     scheduleNextSlot();
+    window.addEventListener('online', handleOnline);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
@@ -4396,6 +4551,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       active = false;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.removeEventListener('online', handleOnline);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
@@ -4868,13 +5024,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ]);
 
   useEffect(() => {
-    if (tracks.length > 0) {
-      const playCounts = tracks.reduce((acc, t) => ({ ...acc, [t.id]: t.plays }), {});
-      StorageService.save('huevify_plays', playCounts);
-    }
-  }, [tracks]);
-
-  useEffect(() => {
     if(currentUser) {
         StorageService.save(`huevify_liked_albums_${currentUser.id}`, likedAlbumIds);
     }
@@ -4945,7 +5094,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const rankIndex = sortedArtists.findIndex(([name]) => name === targetClean);
     const totalPlays = artistPlayMap[targetClean] || 0;
     
-    return { monthlyPlays: totalPlays, globalRank: rankIndex === -1 ? 999 : rankIndex + 1 };
+    return { monthlyPlays: totalPlays, globalRank: rankIndex === -1 ? 999 : rankIndex + 1, status: monthlyPlaysStatus };
   };
 
   const toggleFollowArtist = (artistName: string) => {
@@ -5178,7 +5327,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const recordStreamHistory = (trackId: string) => {
-    const now = Date.now();
+    const now = getGlobalNowMs();
     const history = StorageService.load<UserStreamRecord[]>('huevify_stream_history', []);
     const currentUserId = currentUser?.id ? `user_${currentUser.id}` : '';
     const currentDeviceId = getOrCreateDeviceId();
@@ -5246,9 +5395,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const currentBasePlays = track.plays || 0;
 
     if (isSupabaseConfigured()) {
-        // Persist listen on server right away; public UI counters will refresh together on the next sync cycle
         const effectiveUserId = currentUser?.id ? `user_${currentUser.id}` : getOrCreateDeviceId();
+        const targetHueq = track.hueq ? track.hueq.trim().toUpperCase() : null;
         SupabaseService.recordPlayLog(track.id, effectiveUserId, addedPlays, currentBasePlays)
+          .then((updatedPlays) => {
+            if (typeof updatedPlays !== 'number' || !Number.isFinite(updatedPlays)) return;
+            const storedPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
+            const nextStored = { ...storedPlays };
+            setTracks(prev => {
+              const updated = prev.map(t => {
+                const isMatch = t.id === track.id || Boolean(targetHueq && t.hueq && t.hueq.trim().toUpperCase() === targetHueq);
+                if (!isMatch) return t;
+                const finalPlays = Math.max(t.plays || 0, updatedPlays);
+                nextStored[t.id] = finalPlays;
+                return { ...t, plays: finalPlays, playsConfirmed: true };
+              });
+              StorageService.save('huevify_plays', nextStored);
+              notifySync('TRACKS_UPDATE');
+              return updated;
+            });
+            setMonthlyTrackPlays(previous => {
+              const updated = {
+                ...previous,
+                [track.id]: (previous[track.id] || 0) + addedPlays
+              };
+              const cached = StorageService.load<CachedMonthlyTrackPlays | null>(MONTHLY_PLAY_CACHE_KEY, null);
+              StorageService.save(MONTHLY_PLAY_CACHE_KEY, {
+                cachedAt: cached?.cachedAt || 0,
+                plays: updated
+              } satisfies CachedMonthlyTrackPlays);
+              return updated;
+            });
+          })
           .catch(e => console.warn('Record play log error:', e));
         return;
     }
@@ -6261,16 +6439,38 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await StorageService.clearAllCache(keepAuth);
 
       if (isSupabaseConfigured()) {
+        setTrackPlaysStatus('loading');
+        setMonthlyPlaysStatus('loading');
         const activeUserId = keepAuth ? currentUser?.id : undefined;
-        const [remoteCatalog, remoteArtists, remotePlaylists, remoteMod] = await Promise.all([
+        const monthlyFrom = new Date(getMonthlyPlayWindowStart(Date.now()));
+        const [remoteCatalog, remoteArtists, remotePlaylists, remoteMod, remotePlaysSync, remoteMonthlyPlays] = await Promise.all([
           SupabaseService.syncReleaseCatalog([], 0, true),
           SupabaseService.fetchArtistAccounts(),
           SupabaseService.fetchPlaylists(activeUserId),
-          SupabaseService.fetchModeratorAccount()
+          SupabaseService.fetchModeratorAccount(),
+          SupabaseService.syncTrackPlaysIncremental({}),
+          SupabaseService.fetchDailyPlaysSince(monthlyFrom.toISOString())
         ]);
         const cleanReleases = Array.isArray(remoteCatalog?.releases) ? remoteCatalog.releases.filter(r => !isTestAlbum(r)) : [];
         const cleanArtists = Array.isArray(remoteArtists) ? remoteArtists.filter(a => !isTestArtist(a)) : [];
         const cleanPlaylists = Array.isArray(remotePlaylists) ? remotePlaylists : [];
+        const syncedPlays = remotePlaysSync?.plays || {};
+
+        if (remotePlaysSync) {
+          StorageService.save('huevify_plays', syncedPlays);
+          StorageService.save(TRACK_PLAYS_SYNC_AT_KEY, Date.now());
+          setTrackPlaysStatus('ready');
+        } else {
+          setTrackPlaysStatus('error');
+        }
+
+        if (remoteMonthlyPlays) {
+          setMonthlyTrackPlays(remoteMonthlyPlays);
+          StorageService.save(MONTHLY_PLAY_CACHE_KEY, { cachedAt: Date.now(), plays: remoteMonthlyPlays });
+          setMonthlyPlaysStatus('ready');
+        } else {
+          setMonthlyPlaysStatus('error');
+        }
 
         setReleaseRequests(cleanReleases);
         if (remoteCatalog) StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
@@ -6278,7 +6478,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setArtistAccounts(cleanArtists);
         StorageService.save('huevify_artist_accounts', cleanArtists);
         setPlaylists(ensureUserLikedPlaylist(cleanPlaylists, keepAuth ? currentUser : null));
-        refreshLibrary(cleanReleases);
+        refreshLibrary(cleanReleases, syncedPlays, { playsConfirmed: Boolean(remotePlaysSync) });
         if (remoteMod) {
           setHasModerator(true);
           StorageService.save('huevify_moderator', remoteMod);
@@ -6289,7 +6489,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setReleaseRequests([]);
         setArtistAccounts([]);
         setPlaylists([]);
-        refreshLibrary([]);
+        setTrackPlaysStatus('ready');
+        setMonthlyPlaysStatus('ready');
+        refreshLibrary([], {}, { playsConfirmed: true });
       }
 
       if (!keepAuth) {
@@ -6360,24 +6562,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return wrappedComputePromiseRef.current;
     }
 
+    if (!isGlobalTimeSynced()) {
+      await syncGlobalServerTime(1200).catch(() => false);
+    }
+
     const userId = currentUser.id;
+    const nowMs = getGlobalNowMs();
+    const startMs = Date.parse(WRAPPED_PERIOD_START_ISO);
+    const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
+    const isPeriodClosed = Number.isFinite(endMs) && nowMs >= endMs;
+
     const cacheKey = `huevify_wrapped_2026_${userId}`;
     const refreshedDateKey = `huevify_wrapped_2026_refreshed_date_${userId}`;
-    const todayLocalKey = getLocalDateKey();
+    const todayLocalKey = getLocalDateKey(nowMs);
     const localCached = StorageService.load<Wrapped2026Summary | null>(cacheKey, null);
     const parsedGeneratedMs = localCached?.generatedAt ? Date.parse(localCached.generatedAt) : NaN;
     const lastRefreshedLocalDate =
       StorageService.load<string | null>(refreshedDateKey, null) ||
       (Number.isFinite(parsedGeneratedMs) ? getLocalDateKey(parsedGeneratedMs) : null);
 
+    const matchesPeriodAndVersion = (summary: Wrapped2026Summary | null | undefined): summary is Wrapped2026Summary =>
+      Boolean(
+        summary &&
+          summary.version === WRAPPED_DATA_VERSION &&
+          summary.periodStartISO === WRAPPED_PERIOD_START_ISO &&
+          summary.periodEndISO === WRAPPED_PERIOD_END_ISO
+      );
+
+    const isLocalFinalized = isPeriodClosed && isWrapped2026SummaryFinalized(localCached, nowMs);
     const isFreshForToday =
-      Boolean(localCached) &&
-      localCached!.version === WRAPPED_DATA_VERSION &&
+      !isPeriodClosed &&
+      matchesPeriodAndVersion(localCached) &&
       lastRefreshedLocalDate === todayLocalKey;
 
-    if (!forceRefresh && isFreshForToday && localCached) {
+    if (!forceRefresh && localCached && (isLocalFinalized || isFreshForToday)) {
       if (
         !wrapped2026Summary ||
+        wrapped2026Summary.version !== localCached.version ||
         wrapped2026Summary.generatedAt !== localCached.generatedAt ||
         wrapped2026Summary.completedAt !== localCached.completedAt
       ) {
@@ -6394,11 +6615,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const run = async (): Promise<Wrapped2026Summary | null> => {
       setIsWrapped2026Loading(true);
       try {
-        const [remoteLogs, savedRemote, cohortStats] = await Promise.all([
-          isSupabaseConfigured() ? SupabaseService.fetchUserWrappedPlayLogs2026(userId) : Promise.resolve(null),
-          isSupabaseConfigured() ? SupabaseService.fetchWrapped2026Result(userId) : Promise.resolve(null),
-          isSupabaseConfigured() ? SupabaseService.fetchWrapped2026CohortStats() : Promise.resolve(null),
-        ]);
+        const savedRemote = isSupabaseConfigured()
+          ? await SupabaseService.fetchWrapped2026Result(userId)
+          : null;
+
+        if (!forceRefresh && isPeriodClosed && isWrapped2026SummaryFinalized(savedRemote, nowMs)) {
+          let frozenRemote = savedRemote!;
+          if (localCached?.completedAt && !frozenRemote.completedAt) {
+            frozenRemote = { ...frozenRemote, completedAt: localCached.completedAt };
+            if (isSupabaseConfigured()) {
+              SupabaseService.saveWrapped2026Result(frozenRemote).catch(e =>
+                console.warn('Supabase saveWrapped2026Result completedAt sync failed:', e)
+              );
+            }
+          }
+          setWrapped2026Summary(frozenRemote);
+          StorageService.save(cacheKey, frozenRemote);
+          StorageService.save(refreshedDateKey, getLocalDateKey(nowMs));
+          return frozenRemote;
+        }
 
         if (savedRemote?.completedAt && !localCached?.completedAt) {
           StorageService.save(cacheKey, savedRemote);
@@ -6414,9 +6649,31 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return null;
         }
 
-        const startMs = Date.parse(WRAPPED_PERIOD_START_ISO);
-        const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
-        const userCandidates = new Set([userId, `user_${userId}`]);
+        const [remoteLogs, cohortStats] = await Promise.all([
+          isSupabaseConfigured() ? SupabaseService.fetchUserWrappedPlayLogs2026(userId) : Promise.resolve(null),
+          isSupabaseConfigured() ? SupabaseService.fetchWrapped2026CohortStats() : Promise.resolve(null),
+        ]);
+
+        if (isSupabaseConfigured() && remoteLogs === null && existingSaved) {
+          setWrapped2026Summary(existingSaved);
+          return existingSaved;
+        }
+
+        const canonicalIdMap = new Map<string, string>();
+        tracks.forEach(t => {
+          canonicalIdMap.set(t.id, t.id);
+          (t.legacyIds || []).forEach(lid => {
+            if (lid && !canonicalIdMap.has(lid)) canonicalIdMap.set(lid, t.id);
+          });
+        });
+
+        const userCandidates = new Set(
+          [
+            userId,
+            `user_${userId}`,
+            ...(userId.startsWith('user_') ? [userId.slice(5)] : []),
+          ].filter(Boolean)
+        );
         const localStreamLogs: WrappedPlayLogEvent[] = StorageService.load<UserStreamRecord[]>('huevify_stream_history', [])
           .filter(entry => {
             if (!entry?.trackId || !Number.isFinite(entry.timestamp)) return false;
@@ -6427,10 +6684,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .map(entry => ({ trackId: entry.trackId, timestamp: entry.timestamp }));
 
         const mergedLogsMap = new Map<string, WrappedPlayLogEvent>();
+        const remoteTimestampsByCanonicalTrack = new Map<string, number[]>();
         (remoteLogs || []).forEach(ev => {
-          mergedLogsMap.set(`${ev.trackId}:${ev.timestamp}`, ev);
+          const k = `${ev.trackId}:${ev.timestamp}`;
+          if (!mergedLogsMap.has(k)) {
+            mergedLogsMap.set(k, ev);
+            const cid = canonicalIdMap.get(ev.trackId) || ev.trackId;
+            const arr = remoteTimestampsByCanonicalTrack.get(cid);
+            if (arr) arr.push(ev.timestamp);
+            else remoteTimestampsByCanonicalTrack.set(cid, [ev.timestamp]);
+          }
         });
         localStreamLogs.forEach(ev => {
+          const cid = canonicalIdMap.get(ev.trackId) || ev.trackId;
+          const remoteTimes = remoteTimestampsByCanonicalTrack.get(cid);
+          if (remoteTimes && remoteTimes.some(rt => Math.abs(rt - ev.timestamp) <= 30_000)) {
+            return;
+          }
           const k = `${ev.trackId}:${ev.timestamp}`;
           if (!mergedLogsMap.has(k)) mergedLogsMap.set(k, ev);
         });
@@ -6492,6 +6762,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           existingSnippets: existingSaved?.soundtrackSnippets,
           existingVersion: existingSaved?.version,
           cohortStatusCounts: cohortStats,
+          nowMs,
         });
 
         if (existingSaved?.completedAt) {
@@ -6499,13 +6770,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
 
         setWrapped2026Summary(computed);
-        StorageService.save(cacheKey, computed);
-        StorageService.save(refreshedDateKey, getLocalDateKey());
+        if (!isSupabaseConfigured() || remoteLogs !== null) {
+          StorageService.save(cacheKey, computed);
+          StorageService.save(refreshedDateKey, getLocalDateKey(nowMs));
 
-        if (isSupabaseConfigured()) {
-          SupabaseService.saveWrapped2026Result(computed).catch(e =>
-            console.warn('Supabase saveWrapped2026Result background sync failed:', e)
-          );
+          if (isSupabaseConfigured()) {
+            SupabaseService.saveWrapped2026Result(computed).catch(e =>
+              console.warn('Supabase saveWrapped2026Result background sync failed:', e)
+            );
+          }
         }
 
         return computed;
@@ -6597,11 +6870,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const cached = StorageService.load<Wrapped2026Summary | null>(cacheKey, null);
     const alreadySeen = StorageService.load<boolean>(seenKey, false) || Boolean(cached);
 
+    const nowMs = getGlobalNowMs();
+    const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
+    const isPeriodClosed = Number.isFinite(endMs) && nowMs >= endMs;
+    const isCachedUsable = Boolean(
+      cached &&
+        cached.version === WRAPPED_DATA_VERSION &&
+        cached.periodStartISO === WRAPPED_PERIOD_START_ISO &&
+        cached.periodEndISO === WRAPPED_PERIOD_END_ISO &&
+        (!isPeriodClosed || isWrapped2026SummaryFinalized(cached, nowMs))
+    );
+
     if (alreadySeen) {
       StorageService.save(seenKey, true);
-      if ((!cached || cached.version !== WRAPPED_DATA_VERSION) && isSupabaseConfigured()) {
+      if (!isCachedUsable && isSupabaseConfigured()) {
         SupabaseService.fetchWrapped2026Result(userId).then(res => {
-          if (res && res.version === WRAPPED_DATA_VERSION) {
+          if (
+            res &&
+            res.version === WRAPPED_DATA_VERSION &&
+            res.periodStartISO === WRAPPED_PERIOD_START_ISO &&
+            res.periodEndISO === WRAPPED_PERIOD_END_ISO &&
+            (!isPeriodClosed || isWrapped2026SummaryFinalized(res, getGlobalNowMs()))
+          ) {
             setWrapped2026Summary(res);
             StorageService.save(cacheKey, res);
           }
@@ -6617,7 +6907,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const res = await SupabaseService.fetchWrapped2026Result(userId).catch(() => null);
         if (!active) return;
         if (res) {
-          if (res.version === WRAPPED_DATA_VERSION) {
+          if (
+            res.version === WRAPPED_DATA_VERSION &&
+            res.periodStartISO === WRAPPED_PERIOD_START_ISO &&
+            res.periodEndISO === WRAPPED_PERIOD_END_ISO
+          ) {
             setWrapped2026Summary(res);
             StorageService.save(cacheKey, res);
           }
@@ -6656,7 +6950,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     <StoreContext.Provider value={{
       t,
       currentUser, login, register, logout, updateUserProfile,
-      appSettings, updateSettings, dailyChart,
+      appSettings, updateSettings, dailyChart, trackPlaysStatus,
       getAlbumCover, changeAlbumCover, getTrackCover, getArtistAvatar,
       isArtistHubOpen, setArtistHubOpen, currentArtist, currentModerator, artistAccounts,
       registerArtist, registerModerator, loginArtistOrMod, logoutArtistHub, submitRelease, submitProfileEdit, deleteRelease, completeAnnouncementTransition, deleteLegacyTrack, updateReleaseRequest, deleteArtistAccount, changeArtistPassword, changeModeratorPassword,

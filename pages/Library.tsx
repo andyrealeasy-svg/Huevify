@@ -236,7 +236,19 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const releasedPreview = latestRelease ? [latestRelease, ...otherReleasesByPlays] : [];
   const discographyPreview = [...upcomingAlbums, ...releasedPreview].slice(0, 5);
 
-  const { monthlyPlays, globalRank } = getArtistStats(artistName);
+  const { monthlyPlays, globalRank, status: monthlyStatsStatus } = getArtistStats(artistName);
+  const monthlyPlaysDisplay =
+    monthlyStatsStatus === 'loading'
+      ? '...'
+      : monthlyStatsStatus === 'error'
+        ? '—'
+        : formatCompactNumber(monthlyPlays, isEn);
+  const globalRankDisplay =
+    monthlyStatsStatus === 'loading'
+      ? '...'
+      : monthlyStatsStatus === 'error'
+        ? '—'
+        : `#${globalRank}`;
 
   // Get Bio and Pick if available
   const artistAccount = artistAccounts.find(a => a.artistName === artistName && a.status === 'APPROVED') ||
@@ -298,7 +310,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                     </div>
                 ) : null}
 
-                <p className="text-zinc-300 font-medium text-sm sm:text-base md:text-lg drop-shadow-md">{formatCompactNumber(monthlyPlays, isEn)} {t('monthlyPlays')}</p>
+                <p className="text-zinc-300 font-medium text-sm sm:text-base md:text-lg drop-shadow-md">{monthlyPlaysDisplay} {t('monthlyPlays')}</p>
             </div>
         </div>
 
@@ -586,12 +598,12 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                         <div className="absolute inset-0 p-5 sm:p-6 flex flex-col justify-end z-10 pointer-events-none bg-gradient-to-t from-black/90 via-black/40 to-transparent">
                             <div className="flex items-center gap-4 mb-3">
                                 <div>
-                                    <div className="text-3xl font-black text-white leading-none">#{globalRank}</div>
+                                    <div className="text-3xl font-black text-white leading-none">{globalRankDisplay}</div>
                                     <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('inTheWorld', 'в мире')}</div>
                                 </div>
                                 <div className="h-8 w-px bg-white/20" />
                                 <div>
-                                    <div className="text-2xl font-black text-white leading-none">{formatCompactNumber(monthlyPlays, isEn)}</div>
+                                    <div className="text-2xl font-black text-white leading-none">{monthlyPlaysDisplay}</div>
                                     <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('monthlyPlays', 'прослушиваний за месяц')}</div>
                                 </div>
                             </div>
@@ -653,7 +665,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                 <div className="md:col-span-5 flex flex-col gap-5">
                   <div className="flex flex-col p-4 rounded-2xl bg-white/[0.04] border border-white/10">
                     <span className="text-3xl lg:text-4xl font-black text-white tracking-tight">
-                      #{globalRank}
+                      {globalRankDisplay}
                     </span>
                     <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-1">
                       {t('inTheWorld', 'в мире')}
@@ -662,7 +674,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
 
                   <div className="flex flex-col p-4 rounded-2xl bg-white/[0.04] border border-white/10">
                     <span className="text-3xl lg:text-4xl font-black text-white tracking-tight">
-                      {formatCompactNumber(monthlyPlays, isEn)}
+                      {monthlyPlaysDisplay}
                     </span>
                     <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-1">
                       {t('monthlyPlays', 'прослушиваний за месяц')}
@@ -724,7 +736,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                 {/* 2. Место в мире */}
                 <div className="flex flex-col p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
                   <span className="text-2xl font-black text-white tracking-tight">
-                    #{globalRank}
+                    {globalRankDisplay}
                   </span>
                   <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-0.5">
                     {t('inTheWorld', 'в мире')}
@@ -734,7 +746,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                 {/* 3. Количество прослушиваний за месяц */}
                 <div className="flex flex-col p-3.5 rounded-2xl bg-white/[0.04] border border-white/10">
                   <span className="text-2xl font-black text-white tracking-tight">
-                    {formatCompactNumber(monthlyPlays, isEn)}
+                    {monthlyPlaysDisplay}
                   </span>
                   <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-0.5">
                     {t('monthlyPlays', 'прослушиваний за месяц')}
@@ -762,7 +774,7 @@ export const Library = () => {
     goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed,
     currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, artistAccounts, getTrackCover, getArtistAvatar,
     currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal,
-    wrapped2026Summary, loadOrComputeWrapped2026
+    wrapped2026Summary, loadOrComputeWrapped2026, trackPlaysStatus
   } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
@@ -1264,6 +1276,9 @@ export const Library = () => {
     const totalDurationSeconds = items.reduce((acc, t) => acc + (t?.duration || 0), 0);
     const totalMinutes = Math.floor(totalDurationSeconds / 60);
     const totalReleasePlays = items.reduce((acc, t) => acc + (t?.plays || 0), 0);
+    const areReleasePlaysResolved =
+      items.every(t => Boolean(t?.playsConfirmed) || (t?.plays || 0) > 0) ||
+      trackPlaysStatus === 'ready';
     const isOwner = Boolean(currentUser && playlistOwnerId && playlistOwnerId === currentUser.id);
 
     // --- Empty Liked Songs View ---
@@ -1782,7 +1797,7 @@ export const Library = () => {
                          {fullReleaseDate && <p>{t('released')} {formatReleaseDateDisplay(fullReleaseDate)}</p>}
                          {!fullReleaseDate && year && <p>{t('released')} {year}</p>}
                          <p>{items.length} {t('songs')}{totalMinutes > 0 ? `, ${totalMinutes} ${t('min')}` : ''}</p>
-                         <p>{formatPlays(totalReleasePlays)} {t('plays')}</p>
+                         <p>{areReleasePlaysResolved ? formatPlays(totalReleasePlays) : (trackPlaysStatus === 'error' ? '—' : '...')} {t('plays')}</p>
                          {label && <p className="mt-4 text-[10px] uppercase tracking-widest font-bold">© {label}</p>}
                      </>
                  )}

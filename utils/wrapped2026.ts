@@ -19,11 +19,29 @@ import {
 import { extractReleaseDateParts, getGlobalNowMs, getReleaseTimestamp } from './dateUtils';
 
 export const WRAPPED_YEAR = 2026 as const;
-export const WRAPPED_DATA_VERSION = 8;
+export const WRAPPED_DATA_VERSION = 10;
 export const WRAPPED_PERIOD_START_ISO = '2026-09-09T21:00:00.000Z';
 export const WRAPPED_PERIOD_END_ISO = '2026-12-14T13:00:00.000Z';
 export const WRAPPED_PERIOD_LABEL_RU = '10 сентября — 14 декабря 2026';
 export const WRAPPED_PERIOD_SHORT_RU = '10 СЕН — 14 ДЕК 2026';
+
+export function isWrapped2026SummaryFinalized(
+  summary: Wrapped2026Summary | null | undefined,
+  nowMs: number = getGlobalNowMs()
+): boolean {
+  if (!summary) return false;
+  const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
+  if (!Number.isFinite(endMs) || nowMs < endMs) return false;
+  const generatedMs = summary.generatedAt ? Date.parse(summary.generatedAt) : NaN;
+  return (
+    summary.version === WRAPPED_DATA_VERSION &&
+    summary.periodStartISO === WRAPPED_PERIOD_START_ISO &&
+    summary.periodEndISO === WRAPPED_PERIOD_END_ISO &&
+    summary.isPartialYear === false &&
+    Number.isFinite(generatedMs) &&
+    generatedMs >= endMs
+  );
+}
 
 export interface WrappedPlayLogEvent {
   trackId: string;
@@ -591,7 +609,7 @@ export function computeWrapped2026Summary(input: ComputeWrapped2026Input): Wrapp
   const nowMs = input.nowMs ?? getGlobalNowMs();
   const startMs = Date.parse(WRAPPED_PERIOD_START_ISO);
   const endMs = Date.parse(WRAPPED_PERIOD_END_ISO);
-  const isPartialYear = nowMs < endMs - 60 * 60 * 1000;
+  const isPartialYear = nowMs < endMs;
 
   // Build track resolution lookup (direct id + legacyIds)
   const tracksById = new Map<string, Track>();
@@ -1652,7 +1670,7 @@ export function computeWrapped2026Summary(input: ComputeWrapped2026Input): Wrapp
     };
   };
 
-  const canReuseExistingSnippets = existingVersion === WRAPPED_DATA_VERSION;
+  const canReuseExistingSnippets = typeof existingVersion === 'number' && existingVersion >= 8;
   for (let s = 1; s <= 28; s++) {
     const { chapterKey, track: tr } = pickChapterForScreen(s);
     if (!tr) continue;

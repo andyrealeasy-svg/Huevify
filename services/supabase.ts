@@ -3,6 +3,7 @@ import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, Dail
 import { FilebaseService } from './filebase';
 import { StorageService } from './storage';
 import { WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO } from '../utils/wrapped2026';
+import { getGlobalNowMs } from '../utils/dateUtils';
 
 const metaEnv = (import.meta as any).env || {};
 const supabaseUrl = (metaEnv.VITE_SUPABASE_URL || 'https://kzcxbokjnbafaozcmjjg.supabase.co') as string | undefined;
@@ -1373,85 +1374,135 @@ return Boolean(data);
     }
   },
 
-  // --- TRACK PLAYS & ANALYTICS ---
-  async fetchTrackPlays(): Promise<Record<string, number> | null> {
-    if (!supabase) return null;
-    return dedupeRequest('track_plays:full', async () => {
-      try {
-        const { data, error } = await supabase.from('track_plays').select('track_id, plays, updated_at');
-        if (error) {
-          console.warn('Supabase fetchTrackPlays error:', error.message);
-          return null;
-        }
-        const map: Record<string, number> = {};
-        let maxUpdatedAt = '';
-        (data || []).forEach((row: any) => {
-          if (row.track_id) {
-            map[row.track_id] = Number(row.plays) || 0;
-          }
-          if (row.updated_at && (!maxUpdatedAt || row.updated_at > maxUpdatedAt)) {
-            maxUpdatedAt = row.updated_at;
-          }
-        });
-        if (maxUpdatedAt) {
-          StorageService.save('huevify_track_plays_cursor', maxUpdatedAt);
-        }
-        return map;
-      } catch (e) {
-        console.warn('Supabase fetchTrackPlays failed:', e);
-        return null;
-      }
-    });
-  },
+  // --- TRACK PLAYS & ANALYTICS ---
+  async fetchTrackPlays(): Promise<Record<string, number> | null> {
+    if (!supabase) return null;
+    return dedupeRequest('track_plays:full', async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        const map: Record<string, number> = {};
+        let maxUpdatedAt = '';
+        let maxUpdatedAtMs = 0;
+        let from = 0;
+        let pageCount = 0;
 
-  async syncTrackPlaysIncremental(
-    cachedPlays: Record<string, number>
-  ): Promise<{ plays: Record<string, number>; changed: boolean } | null> {
-    if (!supabase) return null;
-    const cursor = StorageService.load<string>('huevify_track_plays_cursor', '');
-    const hasCache = Object.keys(cachedPlays).length > 0;
-    if (!cursor || !hasCache) {
-      const full = await this.fetchTrackPlays();
-      if (!full) return null;
-      const merged: Record<string, number> = { ...cachedPlays };
-      Object.entries(full).forEach(([tid, count]) => {
-        merged[tid] = Math.max(merged[tid] || 0, count);
-      });
-      return { plays: merged, changed: true };
-    }
+        while (true) {
+          const { data, error } = await supabase
+            .from('track_plays')
+            .select('track_id, plays, updated_at')
+            .order('track_id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) {
+            console.warn('Supabase fetchTrackPlays error:', error.message);
+            return null;
+          }
+          const rows = data || [];
+          pageCount += 1;
+          rows.forEach((row: any) => {
+            if (row.track_id) {
+              const nextPlays = Number(row.plays) || 0;
+              map[row.track_id] = Math.max(map[row.track_id] || 0, nextPlays);
+            }
+            if (row.updated_at) {
+              const ts = Date.parse(row.updated_at);
+              if (Number.isFinite(ts) && ts >= maxUpdatedAtMs) {
+                maxUpdatedAtMs = ts;
+                maxUpdatedAt = row.updated_at;
+              } else if (!maxUpdatedAt) {
+                maxUpdatedAt = row.updated_at;
+              }
+            }
+          });
+          if (rows.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
 
-    return dedupeRequest(`track_plays:delta:${cursor}`, async () => {
-      try {
-        const { data, error } = await supabase
-          .from('track_plays')
-          .select('track_id, plays, updated_at')
-          .gt('updated_at', cursor);
-        if (error) {
-          console.warn('Supabase syncTrackPlaysIncremental error:', error.message);
-          return null;
-        }
-        const rows = data || [];
-        if (rows.length === 0) {
-          return { plays: cachedPlays, changed: false };
-        }
-        const merged: Record<string, number> = { ...cachedPlays };
-        let maxUpdatedAt = cursor;
-        rows.forEach((row: any) => {
-          if (row.track_id) {
-            merged[row.track_id] = Math.max(merged[row.track_id] || 0, Number(row.plays) || 0);
-          }
-          if (row.updated_at && row.updated_at > maxUpdatedAt) {
-            maxUpdatedAt = row.updated_at;
-          }
-        });
-        StorageService.save('huevify_track_plays_cursor', maxUpdatedAt);
-        return { plays: merged, changed: true };
-      } catch (e) {
-        console.warn('Supabase syncTrackPlaysIncremental failed:', e);
-        return null;
-      }
-    });
-  },
+        if (maxUpdatedAt) {
+          const cursorToSave =
+            pageCount > 1 && maxUpdatedAtMs > 2000
+              ? new Date(maxUpdatedAtMs - 2000).toISOString()
+              : maxUpdatedAt;
+          StorageService.save('huevify_track_plays_cursor_v2', cursorToSave);
+        }
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchTrackPlays failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async syncTrackPlaysIncremental(
+    cachedPlays: Record<string, number>
+  ): Promise<{ plays: Record<string, number>; changed: boolean } | null> {
+    if (!supabase) return null;
+    const cursor = StorageService.load<string>('huevify_track_plays_cursor_v2', '');
+    const hasCache = Object.keys(cachedPlays).length > 0;
+    if (!cursor || !hasCache) {
+      const full = await this.fetchTrackPlays();
+      if (!full) return null;
+      const merged: Record<string, number> = { ...cachedPlays };
+      Object.entries(full).forEach(([tid, count]) => {
+        merged[tid] = Math.max(merged[tid] || 0, count);
+      });
+      return { plays: merged, changed: true };
+    }
+
+    return dedupeRequest(`track_plays:delta_v2:${cursor}`, async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        const merged: Record<string, number> = { ...cachedPlays };
+        let maxUpdatedAt = cursor;
+        let maxUpdatedAtMs = Date.parse(cursor);
+        if (!Number.isFinite(maxUpdatedAtMs)) maxUpdatedAtMs = 0;
+        let from = 0;
+        let totalRows = 0;
+
+        while (true) {
+          const { data, error } = await supabase
+            .from('track_plays')
+            .select('track_id, plays, updated_at')
+            .gt('updated_at', cursor)
+            .order('updated_at', { ascending: true })
+            .order('track_id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+          if (error) {
+            console.warn('Supabase syncTrackPlaysIncremental error:', error.message);
+            return null;
+          }
+          const rows = data || [];
+          totalRows += rows.length;
+          rows.forEach((row: any) => {
+            if (row.track_id) {
+              merged[row.track_id] = Math.max(merged[row.track_id] || 0, Number(row.plays) || 0);
+            }
+            if (row.updated_at) {
+              const ts = Date.parse(row.updated_at);
+              if (Number.isFinite(ts) && ts > maxUpdatedAtMs) {
+                maxUpdatedAtMs = ts;
+                maxUpdatedAt = row.updated_at;
+              }
+            }
+          });
+          if (rows.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
+
+        if (totalRows === 0) {
+          return { plays: cachedPlays, changed: false };
+        }
+        StorageService.save('huevify_track_plays_cursor_v2', maxUpdatedAt);
+        return { plays: merged, changed: true };
+      } catch (e) {
+        console.warn('Supabase syncTrackPlaysIncremental failed:', e);
+        return null;
+      }
+    });
+  },
 
 async fetchUserListeningHistory(
 userId: string,
@@ -1590,7 +1641,8 @@ return null;
     if (!supabase) return null;
     try {
       // Calculate current 21:00 UTC+3 (18:00 UTC) cycle start timestamp
-      const now = new Date();
+      const nowMs = getGlobalNowMs();
+      const now = new Date(nowMs);
       const cycleStart = new Date(now);
       cycleStart.setUTCHours(18, 0, 0, 0); // 18:00 UTC is 21:00 UTC+3
       if (now.getTime() < cycleStart.getTime()) {
@@ -1599,7 +1651,7 @@ return null;
       const cycleStartISO = cycleStart.toISOString();
 
       // Anti-stream-farming validation 1: Rate limit - max 1 stream per 60 seconds per user/device
-      const oneMinuteAgoISO = new Date(Date.now() - 60000).toISOString();
+      const oneMinuteAgoISO = new Date(nowMs - 60000).toISOString();
       const { count: recentCount, error: recentErr } = await supabase
         .from('track_play_logs')
         .select('*', { count: 'exact', head: true })
@@ -1624,7 +1676,7 @@ return null;
         return null;
       }
 
-      const logId = `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const logId = `log_${nowMs}_${Math.random().toString(36).substring(2, 7)}`;
      
       // Use provided playsCount (multiplier 100..10000) or generate default multiplier
       const actualIncrement = playsCount && playsCount > 1 ? playsCount : Math.floor(Math.random() * (10000 - 100 + 1)) + 100;
@@ -1633,7 +1685,7 @@ return null;
         track_id: trackId,
         user_id: userId || 'anonymous',
         plays: actualIncrement,
-        created_at: new Date().toISOString()
+        created_at: new Date(nowMs).toISOString()
       }]);
 
       if (logErr) {
@@ -1648,88 +1700,130 @@ return null;
     }
   },
 
-  async fetchDailyPlaysRange(fromISO: string, toISO: string): Promise<Record<string, number> | null> {
-    if (!supabase) return null;
-    return dedupeRequest(`daily_plays_range:${fromISO}:${toISO}`, async () => {
-      try {
-        const { data, error } = await supabase.rpc('fetch_daily_plays_range', {
-          p_from: fromISO,
-          p_to: toISO
-        });
+  async fetchDailyPlaysRange(fromISO: string, toISO: string): Promise<Record<string, number> | null> {
+    if (!supabase) return null;
+    return dedupeRequest(`daily_plays_range:${fromISO}:${toISO}`, async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        const map: Record<string, number> = {};
+        let from = 0;
 
-        if (error) {
-          console.warn('Supabase fetchDailyPlaysRange error:', error.message);
-          return null;
-        }
+        while (true) {
+          const { data, error } = await supabase
+            .rpc('fetch_daily_plays_range', {
+              p_from: fromISO,
+              p_to: toISO
+            })
+            .order('track_id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
 
-        const map: Record<string, number> = {};
-        (data || []).forEach((row: any) => {
-          if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
-        });
-        return map;
-      } catch (e) {
-        console.warn('Supabase fetchDailyPlaysRange failed:', e);
-        return null;
-      }
-    });
-  },
+          if (error) {
+            console.warn('Supabase fetchDailyPlaysRange error:', error.message);
+            return null;
+          }
 
-  async fetchDailyPlaysSince(sinceISO: string): Promise<Record<string, number> | null> {
-    if (!supabase) return null;
-    return dedupeRequest(`daily_plays_since:${sinceISO}`, async () => {
-      try {
-        const { data, error } = await supabase.rpc('fetch_daily_plays_since', {
-          p_since: sinceISO
-        });
+          const rows = data || [];
+          rows.forEach((row: any) => {
+            if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
+          });
+          if (rows.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
 
-        if (error) {
-          console.warn('Supabase fetchDailyPlaysSince error:', error.message);
-          return null;
-        }
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchDailyPlaysRange failed:', e);
+        return null;
+      }
+    });
+  },
 
-        const map: Record<string, number> = {};
-        (data || []).forEach((row: any) => {
-          if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
-        });
-        return map;
-      } catch (e) {
-        console.warn('Supabase fetchDailyPlaysSince failed:', e);
-        return null;
-      }
-    });
-  },
+  async fetchDailyPlaysSince(sinceISO: string): Promise<Record<string, number> | null> {
+    if (!supabase) return null;
+    return dedupeRequest(`daily_plays_since:${sinceISO}`, async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        const map: Record<string, number> = {};
+        let from = 0;
 
-  async fetchDailyPlays24h(): Promise<Record<string, number> | null> {
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    return this.fetchDailyPlaysSince(twentyFourHoursAgo);
-  },
+        while (true) {
+          const { data, error } = await supabase
+            .rpc('fetch_daily_plays_since', {
+              p_since: sinceISO
+            })
+            .order('track_id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
 
-  async fetchReleasePlayLogs(trackIds?: string[], sinceISO?: string): Promise<Array<{ id: string; track_id: string; user_id?: string; plays: number; created_at: string }> | null> {
-    if (!supabase) return null;
-    try {
-      let query = supabase
-        .from('track_play_logs')
-        .select('id, track_id, user_id, plays, created_at')
-        .order('created_at', { ascending: true });
+          if (error) {
+            console.warn('Supabase fetchDailyPlaysSince error:', error.message);
+            return null;
+          }
 
-      if (trackIds && trackIds.length > 0) {
-        query = query.in('track_id', trackIds);
-      }
-      if (sinceISO) {
-        query = query.gte('created_at', sinceISO);
-      }
+          const rows = data || [];
+          rows.forEach((row: any) => {
+            if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
+          });
+          if (rows.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
 
-      const { data, error } = await query;
-      if (error) {
-        console.warn('Supabase fetchReleasePlayLogs error:', error.message);
-        return null;
-      }
-      return data || [];
-    } catch (e) {
-      console.warn('Supabase fetchReleasePlayLogs failed:', e);
-      return null;
-    }
-  },
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchDailyPlaysSince failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async fetchDailyPlays24h(): Promise<Record<string, number> | null> {
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    return this.fetchDailyPlaysSince(twentyFourHoursAgo);
+  },
+
+  async fetchReleasePlayLogs(trackIds?: string[], sinceISO?: string): Promise<Array<{ id: string; track_id: string; user_id?: string; plays: number; created_at: string }> | null> {
+    if (!supabase) return null;
+    try {
+      const PAGE_SIZE = 1000;
+      const allRows: Array<{ id: string; track_id: string; user_id?: string; plays: number; created_at: string }> = [];
+      let from = 0;
+
+      while (true) {
+        let query = supabase
+          .from('track_play_logs')
+          .select('id, track_id, user_id, plays, created_at')
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (trackIds && trackIds.length > 0) {
+          query = query.in('track_id', trackIds);
+        }
+        if (sinceISO) {
+          query = query.gte('created_at', sinceISO);
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          console.warn('Supabase fetchReleasePlayLogs error:', error.message);
+          return null;
+        }
+        const rows = data || [];
+        allRows.push(...rows);
+        if (rows.length < PAGE_SIZE) {
+          break;
+        }
+        from += PAGE_SIZE;
+      }
+      return allRows;
+    } catch (e) {
+      console.warn('Supabase fetchReleasePlayLogs failed:', e);
+      return null;
+    }
+  },
 
   async fetchAllPlayLogs(sinceISO?: string): Promise<Array<{ id: string; track_id: string; user_id?: string; plays: number; created_at: string }> | null> {
     return this.fetchReleasePlayLogs(undefined, sinceISO);
@@ -2720,22 +2814,17 @@ return null;
   ): Promise<AudioCompressionCandidate[]> {
     if (!supabase) throw new Error('Supabase не подключён');
 
-    const [releasesRes, draftsRes, playsRes] = await Promise.all([
+    const [releasesRes, draftsRes, fullPlaysMap] = await Promise.all([
       supabase.from('releases').select('id, artist_name, title, covers, tracks'),
       supabase.from('release_drafts').select('id, artist_name, title, covers, tracks'),
-      supabase.from('track_plays').select('track_id, plays'),
+      this.fetchTrackPlays(),
     ]);
 
     if (releasesRes.error) throw new Error(`releases: ${releasesRes.error.message}`);
     if (draftsRes.error) throw new Error(`release_drafts: ${draftsRes.error.message}`);
-    if (playsRes.error) throw new Error(`track_plays: ${playsRes.error.message}`);
+    if (!fullPlaysMap) throw new Error('track_plays: failed to load plays');
 
-    const playsMap = new Map<string, number>();
-    (playsRes.data || []).forEach((row: any) => {
-      if (row.track_id) {
-        playsMap.set(String(row.track_id), Number(row.plays) || 0);
-      }
-    });
+    const playsMap = new Map<string, number>(Object.entries(fullPlaysMap));
 
     const resolvePlays = (trk: any, releaseId: string, idx: number): number => {
       const candidates = [
@@ -3151,10 +3240,13 @@ return null;
     return dedupeRequest(`wrapped2026:logs:${userId}`, async () => {
       try {
         const candidateUserIds = Array.from(
-          new Set([
-            userId,
-            userId.startsWith('user_') ? `user_${userId}` : `user_${userId}`,
-          ])
+          new Set(
+            [
+              userId,
+              `user_${userId}`,
+              ...(userId.startsWith('user_') ? [userId.slice(5)] : []),
+            ].filter(Boolean)
+          )
         );
         const pageSize = 1000;
         const maxPages = 50;
@@ -3170,6 +3262,7 @@ return null;
             .gte('created_at', WRAPPED_PERIOD_START_ISO)
             .lt('created_at', WRAPPED_PERIOD_END_ISO)
             .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
             .range(from, to);
 
           if (error) {

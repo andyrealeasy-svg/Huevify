@@ -198,7 +198,7 @@ export const Home = () => {
 
       // Monthly plays taken directly from the artist card stats (e.g. 12M for SiCk)
       const stats = getArtistStats(name);
-      const monthlyPlays = stats ? stats.monthlyPlays : artistTracks.reduce((sum, t) => sum + (t.plays || 0), 0);
+      const monthlyPlays = stats.monthlyPlays;
 
       // Resolve artist photo
       const acc = artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === clean && a.status === 'APPROVED' && a.avatar) ||
@@ -208,7 +208,8 @@ export const Home = () => {
       return {
         name,
         photo,
-        monthlyPlays
+        monthlyPlays,
+        monthlyStatsStatus: stats.status
       };
     });
 
@@ -269,8 +270,10 @@ export const Home = () => {
     return items;
   }, [recentContexts, albums, playlists, tracks, getAlbumCover, getTrackCover, t]);
 
-  const formatArtistMonthlyPlays = (plays: number): string => {
+  const formatArtistMonthlyPlays = (plays: number, status?: 'loading' | 'ready' | 'error'): string => {
     const isEn = appSettings?.language === 'English';
+    if (status === 'loading') return `... ${t('monthlyPlays')}`;
+    if (status === 'error') return `— ${t('monthlyPlays')}`;
     return `${formatCompactNumber(plays, isEn)} ${t('monthlyPlays')}`;
   };
 
@@ -684,7 +687,7 @@ export const Home = () => {
 
                 {/* ниже серым маленьким текстом количество прослушиваний */}
                 <p className="text-xs text-secondary truncate max-w-full font-medium">
-                  {formatArtistMonthlyPlays(artist.monthlyPlays)}
+                  {formatArtistMonthlyPlays(artist.monthlyPlays, artist.monthlyStatsStatus)}
                 </p>
               </div>
             );

@@ -66,7 +66,7 @@ export const ArtistHub = () => {
     changeArtistPassword, changeModeratorPassword, deleteLegacyTrack, t,
     appSettings, dailyChart, goToArtist,
     currentTrack, setCurrentTrack, isPlaying, playTrack, togglePlay,
-    reloadArtistAndModerationData
+    reloadArtistAndModerationData, trackPlaysStatus
   } = useStore();
 
   const getLegacyTrackIdsByHueq = (hueq: string): string[] => {
@@ -4906,7 +4906,9 @@ export const ArtistHub = () => {
                         <BarChart2 size={20} className="text-primary sm:w-6 sm:h-6"/>
                     </div>
                     <div className="min-w-0 flex-1 overflow-hidden">
-                        <div className="text-lg sm:text-2xl font-bold truncate leading-tight tracking-tight">{stats.monthlyPlays.toLocaleString()}</div>
+                        <div className="text-lg sm:text-2xl font-bold truncate leading-tight tracking-tight">
+                          {stats.status === 'loading' ? '...' : stats.status === 'error' ? '—' : stats.monthlyPlays.toLocaleString()}
+                        </div>
                         <div className="text-[10px] sm:text-xs text-secondary uppercase font-bold leading-tight line-clamp-2 break-words mt-0.5">{t('monthlyPlays')}</div>
                     </div>
                 </div>
@@ -4919,7 +4921,9 @@ export const ArtistHub = () => {
                         <Globe size={20} className="text-primary sm:w-6 sm:h-6"/>
                     </div>
                     <div className="min-w-0 flex-1 overflow-hidden">
-                        <div className="text-lg sm:text-2xl font-bold truncate leading-tight tracking-tight">#{stats.globalRank}</div>
+                        <div className="text-lg sm:text-2xl font-bold truncate leading-tight tracking-tight">
+                          {stats.status === 'loading' ? '...' : stats.status === 'error' ? '—' : `#${stats.globalRank}`}
+                        </div>
                         <div className="text-[10px] sm:text-xs text-secondary uppercase font-bold leading-tight line-clamp-2 break-words mt-0.5">{t('inTheWorld')}</div>
                     </div>
                 </div>
@@ -6122,6 +6126,7 @@ export const ArtistHub = () => {
       cover: string;
       explicit?: boolean;
       totalPlays: number;
+      totalPlaysConfirmed: boolean;
       todayPlays: number;
       yesterdayPlays: number;
       changePercent: number;
@@ -6197,6 +6202,11 @@ export const ArtistHub = () => {
         maxStoredPlays
       );
 
+      const totalPlaysConfirmed =
+        Boolean(matchingStoreTrack?.playsConfirmed) ||
+        staticTotalPlays > 0 ||
+        trackPlaysStatus === 'ready';
+
       // Real mathematical percentage change between the two static cycles
       let changePercent = 0;
       let changeLabel = '0%';
@@ -6235,6 +6245,7 @@ export const ArtistHub = () => {
         cover: coverUrl,
         explicit: dt.explicit || matchingStoreTrack?.explicit,
         totalPlays: staticTotalPlays,
+        totalPlaysConfirmed,
         todayPlays: staticTodayPlays,
         yesterdayPlays: staticYesterdayPlays,
         changePercent,
@@ -6246,6 +6257,8 @@ export const ArtistHub = () => {
     });
 
     const releaseTotalPlays = processedTracks.reduce((acc, t) => acc + t.totalPlays, 0);
+    const releaseTotalPlaysConfirmed =
+      processedTracks.every(t => t.totalPlaysConfirmed) || trackPlaysStatus === 'ready';
     const releaseTodayPlays = processedTracks.reduce((acc, t) => acc + t.todayPlays, 0);
     const releaseYesterdayPlays = processedTracks.reduce((acc, t) => acc + t.yesterdayPlays, 0);
 
@@ -6549,7 +6562,7 @@ export const ArtistHub = () => {
                   </div>
 
                   <div className="text-3xl sm:text-4xl font-black text-white my-3 sm:my-4 tracking-tight">
-                    {formatWithSpaces(releaseTotalPlays)}
+                    {releaseTotalPlaysConfirmed ? formatWithSpaces(releaseTotalPlays) : (trackPlaysStatus === 'error' ? '—' : '...')}
                   </div>
 
                   <div className="text-[11px] text-secondary/80 flex items-center gap-1.5 pt-2 border-t border-surface-highlight">
@@ -6827,7 +6840,7 @@ export const ArtistHub = () => {
                     </div>
 
                     <div className="col-span-2 text-right font-bold text-sm text-white">
-                      {formatWithSpaces(trk.totalPlays)}
+                      {trk.totalPlaysConfirmed ? formatWithSpaces(trk.totalPlays) : (trackPlaysStatus === 'error' ? '—' : '...')}
                     </div>
 
                     <div className="col-span-2 text-right font-medium text-sm text-secondary">
@@ -6887,7 +6900,7 @@ export const ArtistHub = () => {
                     <div>
                       <div className="text-[10px] text-secondary/70 font-medium">Всего</div>
                       <div className="text-xs font-bold text-white truncate">
-                        {formatWithSpaces(trk.totalPlays)}
+                        {trk.totalPlaysConfirmed ? formatWithSpaces(trk.totalPlays) : (trackPlaysStatus === 'error' ? '—' : '...')}
                       </div>
                     </div>
                     <div>

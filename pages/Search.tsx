@@ -21,7 +21,7 @@ const formatPlays = (plays: number) => {
 };
 
 export const Search = () => {
-  const { tracks, playlists, playTrack, isLiked, toggleLike, setView, currentUser, existingArtists, artistAccounts, goToArtist, view, albums, goBack, appSettings, getTrackCover, getAlbumCover, getArtistAvatar, releaseRequests, currentTrack, isPlaying, t } = useStore();
+  const { tracks, playlists, playTrack, isLiked, toggleLike, setView, currentUser, existingArtists, artistAccounts, goToArtist, view, albums, goBack, appSettings, getTrackCover, getAlbumCover, getArtistAvatar, releaseRequests, currentTrack, isPlaying, t, trackPlaysStatus } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const [query, setQuery] = useState("");
   const [selectedGenreYear, setSelectedGenreYear] = useState<string>("all");
@@ -98,6 +98,13 @@ export const Search = () => {
           const tr = tracks.find(t => t.id === tid);
           return sum + (tr?.plays || 0);
       }, 0);
+  };
+
+  const areAlbumPlaysResolved = (album: any): boolean => {
+      const albumTracks = (album.trackIds || [])
+          .map((tid: string) => tracks.find(t => t.id === tid))
+          .filter(Boolean);
+      return albumTracks.every((tr: any) => Boolean(tr?.playsConfirmed) || (tr?.plays || 0) > 0) || trackPlaysStatus === 'ready';
   };
 
   // Get album's primary/main genre
@@ -372,7 +379,7 @@ export const Search = () => {
                                       </div>
                                       <div className="font-bold truncate text-sm md:text-base">{album.title}</div>
                                       <div className="text-xs md:text-sm text-secondary truncate">{album.artist}{album.year ? ` • ${album.year}` : ''}</div>
-                                      <div className="text-[11px] text-secondary/70 truncate mt-0.5">{formatPlays(getAlbumPlays(album))} {t('plays')}</div>
+                                      <div className="text-[11px] text-secondary/70 truncate mt-0.5">{areAlbumPlaysResolved(album) ? formatPlays(getAlbumPlays(album)) : (trackPlaysStatus === 'error' ? '—' : '...')} {t('plays')}</div>
                                   </div>
                               ))}
                           </div>

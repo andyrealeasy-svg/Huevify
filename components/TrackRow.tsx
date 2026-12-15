@@ -98,7 +98,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     getTrackCover,
     showNotification,
     t,
-    appSettings
+    appSettings,
+    trackPlaysStatus
   } = useStore();
 
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
@@ -202,13 +203,26 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     }
   };
 
+  const hasResolvedPlays =
+    Boolean(track.playsConfirmed) ||
+    (track.plays || 0) > 0 ||
+    trackPlaysStatus === 'ready';
+
+  const unresolvedLabel = trackPlaysStatus === 'error' ? '—' : '...';
+
   // Play count string
   const playsCountDisplay =
     personalPlaysCount !== undefined
       ? formatPersonalPlaysRu(personalPlaysCount)
       : showDailyPlays
-      ? (track.dailyPlays !== undefined ? `+${track.dailyPlays.toLocaleString()} ${t('perDay', 'за день')}` : formatPlays(track.plays))
-      : formatPlays(track.plays);
+      ? (track.dailyPlays !== undefined
+          ? `+${track.dailyPlays.toLocaleString()} ${t('perDay', 'за день')}`
+          : hasResolvedPlays
+            ? formatPlays(track.plays)
+            : unresolvedLabel)
+      : hasResolvedPlays
+        ? formatPlays(track.plays)
+        : unresolvedLabel;
 
   const rankChange = showDailyPlays && index !== undefined ? getChartRankChange(track, index) : null;
 
@@ -370,8 +384,14 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                   • {personalPlaysCount !== undefined
                     ? `${personalPlaysCount} просл.`
                     : showDailyPlays
-                    ? `+${track.dailyPlays?.toLocaleString() || 0}`
-                    : formatPlays(track.plays)}
+                    ? (track.dailyPlays !== undefined
+                        ? `+${track.dailyPlays.toLocaleString()}`
+                        : hasResolvedPlays
+                          ? formatPlays(track.plays)
+                          : unresolvedLabel)
+                    : hasResolvedPlays
+                      ? formatPlays(track.plays)
+                      : unresolvedLabel}
                 </span>
               </>
             )}
@@ -381,7 +401,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
       {/* 3. Plays Column (Desktop) */}
       <div className={`hidden md:block text-sm truncate tabular-nums ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary font-normal'}`}>
-        {isRowDisabled ? '—' : playsCountDisplay}
+        {isRowDisabled
+          ? '—'
+          : personalPlaysCount === undefined && !showDailyPlays && !hasResolvedPlays && trackPlaysStatus === 'loading'
+            ? <span className="inline-block w-10 h-3.5 rounded bg-white/10 animate-pulse align-middle" aria-label="Загрузка прослушиваний" />
+            : playsCountDisplay}
       </div>
 
       {/* 4. Duration Column */}
