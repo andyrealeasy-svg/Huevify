@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
-import { Search as SearchIcon, Play, Heart, ListMusic, User, ArrowLeft, Music2 } from '../components/Icons.tsx';
+import { Search as SearchIcon, Play, Heart, ListMusic, User, ArrowLeft, Music2, Check } from '../components/Icons.tsx';
 import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
 import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
 import { TrackRow } from '../components/TrackRow.tsx';
@@ -505,6 +505,17 @@ export const Search = () => {
                    <div className="flex gap-4 overflow-x-auto pb-2 items-center">
                        {paginatedArtists.visibleItems.map(artist => {
                            const img = getArtistImage(artist);
+                           const targetName = artist.trim().toLowerCase();
+                           const matchingAccounts = artistAccounts.filter(
+                             a => (a.artistName || '').trim().toLowerCase() === targetName
+                           );
+                           const acc =
+                             matchingAccounts.find(a => a.status === 'APPROVED' && a.isVerified) ||
+                             matchingAccounts.find(a => a.isVerified) ||
+                             matchingAccounts.find(a => a.status === 'APPROVED') ||
+                             matchingAccounts[0];
+                           const isVerified = Boolean(acc && acc.isVerified);
+                           const isRegistered = Boolean(acc);
                            return (
                                <div key={artist} onClick={() => goToArtist(artist)} className="flex flex-col items-center gap-2 cursor-pointer hover:bg-surface-highlight p-4 rounded-lg transition min-w-[140px]">
                                    <div className="w-24 h-24 rounded-full overflow-hidden bg-zinc-800 shadow-lg">
@@ -514,7 +525,18 @@ export const Search = () => {
                                            <User size={48} className="text-secondary m-auto h-full p-4"/>
                                        )}
                                    </div>
-                                   <div className="font-bold text-center">{artist}</div>
+                                   <div className="flex items-center justify-center gap-1.5 max-w-full">
+                                       <span className="font-bold text-center truncate">{artist}</span>
+                                       {isVerified ? (
+                                         <span title="Подтвержденный артист" className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
+                                           <Check size={9.5} strokeWidth={3.5} />
+                                         </span>
+                                       ) : isRegistered ? (
+                                         <span title="Зарегистрированный артист" className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
+                                           <Check size={8} strokeWidth={3} />
+                                         </span>
+                                       ) : null}
+                                   </div>
                                    <div className="text-xs text-secondary bg-surface-highlight px-2 py-1 rounded-full">{t('artist')}</div>
                                </div>
                            );

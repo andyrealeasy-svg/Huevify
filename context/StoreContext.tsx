@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary } from '../types';
 import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
@@ -1115,9 +1115,35 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [artistAccounts, setArtistAccounts] = useState<ArtistAccount[]>([]);
   const artistAccountsRef = useRef<ArtistAccount[]>([]);
 
+  const syncCurrentArtistFromAccounts = useCallback((accounts: ArtistAccount[]) => {
+    if (!accounts || accounts.length === 0) return;
+    setCurrentArtist(prev => {
+      if (!prev) return null;
+      const prevUsername = (prev.username || '').trim().toLowerCase();
+      const match =
+        accounts.find(a => a.id === prev.id) ||
+        (prevUsername ? accounts.find(a => (a.username || '').trim().toLowerCase() === prevUsername) : undefined);
+      if (!match) return prev;
+      const changed =
+        Boolean(prev.isVerified) !== Boolean(match.isVerified) ||
+        prev.status !== match.status ||
+        (prev.verifiedAt || undefined) !== (match.verifiedAt || undefined) ||
+        (prev.verificationRequestId || undefined) !== (match.verificationRequestId || undefined) ||
+        prev.artistName !== match.artistName ||
+        (prev.avatar || undefined) !== (match.avatar || undefined) ||
+        (prev.bio || undefined) !== (match.bio || undefined) ||
+        JSON.stringify(prev.artistPick || null) !== JSON.stringify(match.artistPick || null);
+      if (!changed) return prev;
+      const nextSession: ArtistAccount = { ...match, password: '' };
+      StorageService.save('huevify_current_artist', nextSession);
+      return nextSession;
+    });
+  }, []);
+
   useEffect(() => {
     artistAccountsRef.current = artistAccounts;
-  }, [artistAccounts]);
+    syncCurrentArtistFromAccounts(artistAccounts);
+  }, [artistAccounts, syncCurrentArtistFromAccounts]);
   const [releaseRequests, setReleaseRequests] = useState<ReleaseRequest[]>([]);
   const releaseRequestsRef = useRef<ReleaseRequest[]>([]);
   releaseRequestsRef.current = releaseRequests;
@@ -1409,17 +1435,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ]);
 
           if (remoteCatalog) {
-            setReleaseRequests(remoteCatalog.releases);
-            StorageService.save('huevify_release_requests', remoteCatalog.releases);
+            const cleanReleases = remoteCatalog.releases.filter(r => !isTestAlbum(r));
+            setReleaseRequests(cleanReleases);
+            StorageService.save('huevify_release_requests', cleanReleases);
             StorageService.save('huevify_release_catalog_cursor', remoteCatalog.cursor);
           } else {
             setReleaseRequests(storedRequests);
           }
 
           if (remoteArtistCatalog) {
-            setArtistAccounts(remoteArtistCatalog.artists);
-            StorageService.save('huevify_artist_accounts', remoteArtistCatalog.artists);
+            const cleanArtists = remoteArtistCatalog.artists.filter(a => !isTestArtist(a));
+            setArtistAccounts(cleanArtists);
+            StorageService.save('huevify_artist_accounts', cleanArtists);
             StorageService.save('huevify_artist_catalog_cursor', remoteArtistCatalog.cursor);
+            syncCurrentArtistFromAccounts(cleanArtists);
           } else {
             setArtistAccounts(storedArtists);
           }
@@ -1427,6 +1456,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (remoteProfiles) {
             setProfileEditRequests(remoteProfiles);
             StorageService.save('huevify_profile_requests', remoteProfiles);
+            StorageService.save('huevify_sync_profile_requests_at', Date.now());
           } else {
             setProfileEditRequests(storedProfiles);
           }
@@ -1434,21 +1464,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (remoteVerifications) {
             setVerificationRequests(remoteVerifications);
             StorageService.save('huevify_verification_requests', remoteVerifications);
+            StorageService.save('huevify_sync_verifications_at', Date.now());
+          } else {
+            setVerificationRequests(StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []));
           }
         } catch (e) {
           setArtistAccounts(storedArtists);
           setReleaseRequests(storedRequests);
           setProfileEditRequests(storedProfiles);
+          setVerificationRequests(StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []));
         }
       } else {
         setArtistAccounts(storedArtists);
         setReleaseRequests(storedRequests);
         setProfileEditRequests(storedProfiles);
+        setVerificationRequests(StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []));
       }
 
       setDeletedLegacyIds(storedLegacy);
-      const storedVerifications = StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []);
-      setVerificationRequests(storedVerifications);
       const reqsToRefresh = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []);
       refreshLibrary(reqsToRefresh, storedPlays);
     } catch (err) {
@@ -2443,27 +2476,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setArtistAccounts(filtered);
           StorageService.save('huevify_artist_accounts', filtered);
           StorageService.save('huevify_artist_catalog_cursor', remoteArtistCatalog.cursor);
+          syncCurrentArtistFromAccounts(filtered);
         }
 
         if (remoteProfileRequests !== null) {
-          const localReqs = StorageService.load<ProfileEditRequest[]>('huevify_profile_requests', []);
-          const reqsMap = new Map<string, ProfileEditRequest>();
-          localReqs.forEach(r => reqsMap.set(r.id, r));
-          remoteProfileRequests.forEach(r => reqsMap.set(r.id, r));
-          const merged = Array.from(reqsMap.values());
-          setProfileEditRequests(merged);
-          StorageService.save('huevify_profile_requests', merged);
+          setProfileEditRequests(remoteProfileRequests);
+          StorageService.save('huevify_profile_requests', remoteProfileRequests);
           StorageService.save('huevify_sync_profile_requests_at', Date.now());
         }
 
         if (remoteVerifications !== null) {
-          const localVrs = StorageService.load<ArtistVerificationRequest[]>('huevify_verification_requests', []);
-          const vrsMap = new Map<string, ArtistVerificationRequest>();
-          localVrs.forEach(r => vrsMap.set(r.id, r));
-          remoteVerifications.forEach(r => vrsMap.set(r.id, r));
-          const merged = Array.from(vrsMap.values());
-          setVerificationRequests(merged);
-          StorageService.save('huevify_verification_requests', merged);
+          setVerificationRequests(remoteVerifications);
+          StorageService.save('huevify_verification_requests', remoteVerifications);
           StorageService.save('huevify_sync_verifications_at', Date.now());
         }
 
@@ -3640,11 +3664,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       submittedAt: new Date().toISOString()
     };
     const updated = [newReq, ...verificationRequests.filter(r => r.artistId !== newReq.artistId)];
+
+    if (isSupabaseConfigured()) {
+      const saved = await SupabaseService.saveArtistVerificationRequest(newReq);
+      if (!saved) {
+        showNotification('Не удалось отправить заявку на верификацию в БД', 'error');
+        return false;
+      }
+      StorageService.save('huevify_sync_verifications_at', Date.now());
+    }
+
     setVerificationRequests(updated);
     StorageService.save('huevify_verification_requests', updated);
-    if (isSupabaseConfigured()) {
-      SupabaseService.saveArtistVerificationRequest(newReq).catch(e => console.warn('Supabase save verification request error:', e));
-    }
     showNotification('Заявка на верификацию отправлена', 'success');
     notifySync('ARTIST_DATA_UPDATE');
     return true;
@@ -3663,11 +3694,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return r;
     });
+
+    if (isSupabaseConfigured() && updatedTarget) {
+      const saved = await SupabaseService.saveArtistVerificationRequest(updatedTarget);
+      if (!saved) {
+        showNotification('Не удалось обновить статус заявки в БД', 'error');
+        return;
+      }
+      StorageService.save('huevify_sync_verifications_at', Date.now());
+    }
+
     setVerificationRequests(updated);
     StorageService.save('huevify_verification_requests', updated);
-    if (isSupabaseConfigured() && updatedTarget) {
-      SupabaseService.saveArtistVerificationRequest(updatedTarget).catch(e => console.warn('Supabase update verification in_review error:', e));
-    }
     showNotification('Заявка взята на рассмотрение', 'info');
     notifySync('ARTIST_DATA_UPDATE');
   };
@@ -3676,50 +3714,77 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const req = verificationRequests.find(r => r.id === id);
     if (!req) return;
 
+    const nowIso = new Date().toISOString();
+    const targetNameLower = (req.artistName || '').trim().toLowerCase();
+    const matchesArtist = (a: ArtistAccount) =>
+      a.id === req.artistId || (targetNameLower.length > 0 && (a.artistName || '').trim().toLowerCase() === targetNameLower);
+
     let updatedTarget: ArtistVerificationRequest | undefined;
     const updatedReqs = verificationRequests.map(r => {
       if (r.id === id) {
         updatedTarget = {
           ...r,
           status: 'APPROVED' as const,
-          reviewedAt: new Date().toISOString()
+          reviewedAt: nowIso
         };
         return updatedTarget;
       }
       return r;
     });
-    setVerificationRequests(updatedReqs);
-    StorageService.save('huevify_verification_requests', updatedReqs);
-    if (isSupabaseConfigured() && updatedTarget) {
-      SupabaseService.saveArtistVerificationRequest(updatedTarget).catch(e => console.warn('Supabase save verification approved error:', e));
-    }
 
-    const updatedAccounts = artistAccounts.map(a => 
-      (a.id === req.artistId || (a.artistName || '').trim().toLowerCase() === (req.artistName || '').trim().toLowerCase())
-        ? { ...a, isVerified: true, verifiedAt: new Date().toISOString(), verificationRequestId: id }
+    let nextAccounts = artistAccounts.map(a =>
+      matchesArtist(a)
+        ? { ...a, isVerified: true, verifiedAt: nowIso, verificationRequestId: id }
         : a
     );
-    setArtistAccounts(updatedAccounts);
-    StorageService.save('huevify_artist_accounts', updatedAccounts);
 
-    if (currentArtist && (currentArtist.id === req.artistId || currentArtist.artistName === req.artistName)) {
-      setCurrentArtist(prev => prev ? { ...prev, isVerified: true, verifiedAt: new Date().toISOString() } : null);
+    if (isSupabaseConfigured()) {
+      const [reqSaved, artistRes] = await Promise.all([
+        updatedTarget ? SupabaseService.saveArtistVerificationRequest(updatedTarget) : Promise.resolve(true),
+        SupabaseService.updateArtistVerificationStatus({
+          artistId: req.artistId,
+          artistName: req.artistName,
+          isVerified: true,
+          verifiedAt: nowIso,
+          verificationRequestId: id
+        })
+      ]);
+
+      if (!reqSaved || !artistRes.ok) {
+        const detail = !artistRes.ok
+          ? (artistRes.error || 'Не удалось обновить статус артиста в БД')
+          : 'Не удалось сохранить заявку на верификацию в БД';
+        showNotification(`Ошибка верификации: ${detail}`, 'error');
+        return;
+      }
+
+      nextAccounts = nextAccounts.map(a =>
+        artistRes.updatedIds.includes(a.id)
+          ? { ...a, isVerified: true, verifiedAt: nowIso, verificationRequestId: id }
+          : a
+      );
+      StorageService.save('huevify_sync_verifications_at', Date.now());
+      StorageService.save('huevify_sync_artists_at', Date.now());
     }
+
+    setVerificationRequests(updatedReqs);
+    StorageService.save('huevify_verification_requests', updatedReqs);
+    setArtistAccounts(nextAccounts);
+    StorageService.save('huevify_artist_accounts', nextAccounts);
+    syncCurrentArtistFromAccounts(nextAccounts);
 
     showNotification(`Верификация артиста ${req.artistName} одобрена`, 'success');
     notifySync('ARTIST_DATA_UPDATE');
-
-    if (isSupabaseConfigured()) {
-      const updatedArtist = updatedAccounts.find(a => a.id === req.artistId);
-      if (updatedArtist) {
-        SupabaseService.saveArtistAccount(updatedArtist).catch(e => console.warn('Supabase save artist verification error:', e));
-      }
-    }
   };
 
   const rejectVerificationRequest = async (id: string, reason?: string) => {
     const req = verificationRequests.find(r => r.id === id);
     if (!req) return;
+
+    const nowIso = new Date().toISOString();
+    const targetNameLower = (req.artistName || '').trim().toLowerCase();
+    const matchesArtist = (a: ArtistAccount) =>
+      a.id === req.artistId || (targetNameLower.length > 0 && (a.artistName || '').trim().toLowerCase() === targetNameLower);
 
     let updatedTarget: ArtistVerificationRequest | undefined;
     const updatedReqs = verificationRequests.map(r => {
@@ -3727,40 +3792,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedTarget = {
           ...r,
           status: 'REJECTED' as const,
-          rejectedAt: new Date().toISOString(),
+          rejectedAt: nowIso,
           rejectionReason: reason || 'Недостаточно подтверждающих данных или не выполнены условия'
         };
         return updatedTarget;
       }
       return r;
     });
-    setVerificationRequests(updatedReqs);
-    StorageService.save('huevify_verification_requests', updatedReqs);
-    if (isSupabaseConfigured() && updatedTarget) {
-      SupabaseService.saveArtistVerificationRequest(updatedTarget).catch(e => console.warn('Supabase save verification rejected error:', e));
-    }
 
-    const updatedAccounts = artistAccounts.map(a => 
-      (a.id === req.artistId || (a.artistName || '').trim().toLowerCase() === (req.artistName || '').trim().toLowerCase())
-        ? { ...a, isVerified: false }
+    let nextAccounts = artistAccounts.map(a =>
+      matchesArtist(a)
+        ? { ...a, isVerified: false, verifiedAt: undefined, verificationRequestId: undefined }
         : a
     );
-    setArtistAccounts(updatedAccounts);
-    StorageService.save('huevify_artist_accounts', updatedAccounts);
 
-    if (currentArtist && (currentArtist.id === req.artistId || currentArtist.artistName === req.artistName)) {
-      setCurrentArtist(prev => prev ? { ...prev, isVerified: false } : null);
+    if (isSupabaseConfigured()) {
+      const [reqSaved, artistRes] = await Promise.all([
+        updatedTarget ? SupabaseService.saveArtistVerificationRequest(updatedTarget) : Promise.resolve(true),
+        SupabaseService.updateArtistVerificationStatus({
+          artistId: req.artistId,
+          artistName: req.artistName,
+          isVerified: false,
+          verifiedAt: null,
+          verificationRequestId: null
+        })
+      ]);
+
+      if (!reqSaved) {
+        showNotification('Ошибка отклонения: не удалось сохранить статус заявки в БД', 'error');
+        return;
+      }
+
+      if (artistRes.ok) {
+        nextAccounts = nextAccounts.map(a =>
+          artistRes.updatedIds.includes(a.id)
+            ? { ...a, isVerified: false, verifiedAt: undefined, verificationRequestId: undefined }
+            : a
+        );
+      }
+      StorageService.save('huevify_sync_verifications_at', Date.now());
+      StorageService.save('huevify_sync_artists_at', Date.now());
     }
+
+    setVerificationRequests(updatedReqs);
+    StorageService.save('huevify_verification_requests', updatedReqs);
+    setArtistAccounts(nextAccounts);
+    StorageService.save('huevify_artist_accounts', nextAccounts);
+    syncCurrentArtistFromAccounts(nextAccounts);
 
     showNotification(`Заявка на верификацию ${req.artistName} отклонена`, 'info');
     notifySync('ARTIST_DATA_UPDATE');
-
-    if (isSupabaseConfigured()) {
-      const updatedArtist = updatedAccounts.find(a => a.id === req.artistId);
-      if (updatedArtist) {
-        SupabaseService.saveArtistAccount(updatedArtist).catch(e => console.warn('Supabase save artist reject verification error:', e));
-      }
-    }
   };
   
   const getTrackByHueq = (hueq: string): Track | undefined => {
@@ -6477,6 +6558,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         StorageService.save('huevify_release_requests', cleanReleases);
         setArtistAccounts(cleanArtists);
         StorageService.save('huevify_artist_accounts', cleanArtists);
+        if (keepAuth) {
+          syncCurrentArtistFromAccounts(cleanArtists);
+        }
         setPlaylists(ensureUserLikedPlaylist(cleanPlaylists, keepAuth ? currentUser : null));
         refreshLibrary(cleanReleases, syncedPlays, { playsConfirmed: Boolean(remotePlaysSync) });
         if (remoteMod) {

@@ -430,6 +430,31 @@ export const SupabaseService = {
     });
   },
 
+  async fetchArtistVerificationStates(): Promise<Array<{ id: string; status: 'PENDING' | 'APPROVED' | 'REJECTED'; isVerified: boolean; verifiedAt?: string; verificationRequestId?: string }> | null> {
+    if (!supabase) return null;
+    return dedupeRequest('artists:verification_states', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('artist_accounts')
+          .select('id, status, is_verified, verified_at, verification_request_id');
+        if (error) {
+          console.warn('Supabase fetchArtistVerificationStates error:', error.message);
+          return null;
+        }
+        return (data || []).map((row: any) => ({
+          id: String(row.id),
+          status: row.status,
+          isVerified: Boolean(row.is_verified),
+          verifiedAt: row.verified_at || undefined,
+          verificationRequestId: row.verification_request_id || undefined
+        }));
+      } catch (e) {
+        console.warn('Supabase fetchArtistVerificationStates failed:', e);
+        return null;
+      }
+    });
+  },
+
   async syncArtistCatalog(
     cachedArtists: ArtistAccount[],
     cachedCursor: number,
@@ -438,12 +463,12 @@ export const SupabaseService = {
     if (!supabase) return null;
 
     const lastSync = StorageService.load<number>('huevify_sync_artists_at', 0);
-    const cacheTtl = cachedCursor > 0 ? 15 * 60 * 1000 : 60 * 60 * 1000;
+    const cacheTtl = cachedCursor > 0 ? 20 * 1000 : 10 * 1000;
     if (!force && cachedArtists.length > 0 && Date.now() - lastSync < cacheTtl) {
       return { artists: cachedArtists, cursor: cachedCursor, changed: false };
     }
 
-    return dedupeRequest(`artists:sync:${cachedCursor}`, async () => {
+    return dedupeRequest(`artists:sync:${cachedCursor}:${force ? 'force' : 'normal'}`, async () => {
       try {
         const [oldestResult, changesResult] = await Promise.all([
           supabase
@@ -498,6 +523,55 @@ export const SupabaseService = {
         }
 
         if (changes.length === 0) {
+          if (force) {
+            const freshFull = await this.fetchArtistAccounts();
+            if (!freshFull) return null;
+            StorageService.save('huevify_sync_artists_at', Date.now());
+            return { artists: freshFull, cursor: cachedCursor, changed: true };
+          }
+
+          // Reconcile lightweight status/verification flags even if catalog_change_log trigger missed a direct DB edit
+          const states = await this.fetchArtistVerificationStates();
+          if (states) {
+            const stateById = new Map(states.map(s => [s.id, s]));
+            const cachedIds = new Set(cachedArtists.map(a => a.id));
+            const hasNewOrDeleted =
+              states.some(s => !cachedIds.has(s.id)) ||
+              cachedArtists.some(a => !stateById.has(a.id));
+
+            if (hasNewOrDeleted) {
+              const freshFull = await this.fetchArtistAccounts();
+              if (!freshFull) return null;
+              StorageService.save('huevify_sync_artists_at', Date.now());
+              return { artists: freshFull, cursor: cachedCursor, changed: true };
+            }
+
+            let flagsChanged = false;
+            const patched = cachedArtists.map(a => {
+              const st = stateById.get(a.id);
+              if (!st) return a;
+              if (
+                Boolean(a.isVerified) !== st.isVerified ||
+                a.status !== st.status ||
+                (a.verifiedAt || undefined) !== st.verifiedAt ||
+                (a.verificationRequestId || undefined) !== st.verificationRequestId
+              ) {
+                flagsChanged = true;
+                return {
+                  ...a,
+                  status: st.status,
+                  isVerified: st.isVerified,
+                  verifiedAt: st.verifiedAt,
+                  verificationRequestId: st.verificationRequestId
+                };
+              }
+              return a;
+            });
+
+            StorageService.save('huevify_sync_artists_at', Date.now());
+            return { artists: patched, cursor: cachedCursor, changed: flagsChanged };
+          }
+
           StorageService.save('huevify_sync_artists_at', Date.now());
           return { artists: cachedArtists, cursor: cachedCursor, changed: false };
         }
@@ -585,6 +659,83 @@ export const SupabaseService = {
     }
   },
 
+  async updateArtistVerificationStatus(params: {
+    artistId: string;
+    artistName?: string;
+    isVerified: boolean;
+    verifiedAt?: string | null;
+    verificationRequestId?: string | null;
+  }): Promise<{ ok: boolean; updatedIds: string[]; error?: string }> {
+    if (!supabase) return { ok: false, updatedIds: [], error: 'Supabase not configured' };
+    try {
+      const fullPayload: Record<string, any> = {
+        is_verified: params.isVerified,
+        verified_at: params.isVerified ? (params.verifiedAt || new Date().toISOString()) : null,
+        verification_request_id: params.isVerified ? (params.verificationRequestId || null) : null
+      };
+
+      const runUpdateById = async (payload: Record<string, any>) => {
+        const res = await supabase!
+          .from('artist_accounts')
+          .update(payload)
+          .eq('id', params.artistId)
+          .select('id');
+        return res;
+      };
+
+      const runUpdateByName = async (payload: Record<string, any>) => {
+        if (!params.artistName?.trim()) return { data: [] as any[], error: null };
+        return await supabase!
+          .from('artist_accounts')
+          .update(payload)
+          .ilike('artist_name', params.artistName.trim())
+          .select('id');
+      };
+
+      let activePayload = { ...fullPayload };
+      let { data, error } = await runUpdateById(activePayload);
+
+      if (error) {
+        const msg = error.message || '';
+        if (msg.includes('verified_at') || msg.includes('verification_request_id')) {
+          activePayload = { is_verified: params.isVerified };
+          const retry = await runUpdateById(activePayload);
+          data = retry.data;
+          error = retry.error;
+        }
+      }
+
+      if (error) {
+        console.warn('Supabase updateArtistVerificationStatus error:', error.message);
+        return { ok: false, updatedIds: [], error: error.message };
+      }
+
+      const updatedIds = (data || []).map((r: any) => String(r.id));
+
+      // Also ensure matching artist_name accounts (or ID mismatch fallback) receive the verification flag
+      if (params.artistName?.trim()) {
+        const byName = await runUpdateByName(activePayload);
+        if (byName.error && updatedIds.length === 0) {
+          console.warn('Supabase updateArtistVerificationStatus byName error:', byName.error.message);
+          return { ok: false, updatedIds: [], error: byName.error.message };
+        }
+        (byName.data || []).forEach((r: any) => {
+          const rid = String(r.id);
+          if (!updatedIds.includes(rid)) updatedIds.push(rid);
+        });
+      }
+
+      if (updatedIds.length === 0) {
+        return { ok: false, updatedIds: [], error: 'Artist account row not found in artist_accounts' };
+      }
+
+      return { ok: true, updatedIds };
+    } catch (e: any) {
+      console.warn('Supabase updateArtistVerificationStatus failed:', e);
+      return { ok: false, updatedIds: [], error: e?.message || 'Unknown error' };
+    }
+  },
+
   async saveArtistAccount(account: ArtistAccount): Promise<boolean> {
     if (!supabase) return false;
     try {
@@ -603,9 +754,8 @@ export const SupabaseService = {
       if (account.password) row.password = account.password;
       let { error } = await supabase.from('artist_accounts').upsert(row, { onConflict: 'id' });
       if (error) {
-        // Fallback update without new verification columns if remote schema hasn't migrated yet
-        if (error.message && (error.message.includes('is_verified') || error.message.includes('column') || error.message.includes('verification_request_id'))) {
-          delete row.is_verified;
+        // Only strip optional metadata columns if those specific columns are missing; never silently drop is_verified
+        if (error.message && (error.message.includes('verified_at') || error.message.includes('verification_request_id'))) {
           delete row.verified_at;
           delete row.verification_request_id;
           const retry = await supabase.from('artist_accounts').upsert(row, { onConflict: 'id' });

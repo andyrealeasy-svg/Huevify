@@ -251,8 +251,15 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
         : `#${globalRank}`;
 
   // Get Bio and Pick if available
-  const artistAccount = artistAccounts.find(a => a.artistName === artistName && a.status === 'APPROVED') ||
-                        artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === artistName.trim().toLowerCase());
+  const cleanArtistName = artistName.trim().toLowerCase();
+  const matchingArtistAccounts = artistAccounts.filter(
+    a => (a.artistName || '').trim().toLowerCase() === cleanArtistName
+  );
+  const artistAccount =
+    matchingArtistAccounts.find(a => a.status === 'APPROVED' && a.isVerified) ||
+    matchingArtistAccounts.find(a => a.isVerified) ||
+    matchingArtistAccounts.find(a => a.status === 'APPROVED') ||
+    matchingArtistAccounts[0];
   const bio = artistAccount?.bio;
   const pick = artistAccount?.artistPick;
 

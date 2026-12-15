@@ -634,8 +634,15 @@ export const Home = () => {
           <div className="text-secondary text-sm p-4 bg-surface/40 rounded-lg col-span-full">{t('noResults', 'Нет артистов')}</div>
         ) : (
           topArtists.map((artist, idx) => {
-            const acc = artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === (artist.name || '').trim().toLowerCase() && a.status === 'APPROVED') ||
-                        artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === (artist.name || '').trim().toLowerCase());
+            const targetName = (artist.name || '').trim().toLowerCase();
+            const matchingAccounts = artistAccounts.filter(
+              a => (a.artistName || '').trim().toLowerCase() === targetName
+            );
+            const acc =
+              matchingAccounts.find(a => a.status === 'APPROVED' && a.isVerified) ||
+              matchingAccounts.find(a => a.isVerified) ||
+              matchingAccounts.find(a => a.status === 'APPROVED') ||
+              matchingAccounts[0];
             const isRegistered = Boolean(acc);
             const isVerified = Boolean(acc && acc.isVerified);
 

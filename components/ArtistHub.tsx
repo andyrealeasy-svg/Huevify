@@ -3659,7 +3659,12 @@ export const ArtistHub = () => {
                               </div>
                           )}
                           {paginatedModVerifications.visibleItems.map(r => {
-                              const existingArtist = artistAccounts.find(a => a.id === r.artistId || (a.artistName || '').toLowerCase() === (r.artistName || '').toLowerCase());
+                              const targetName = (r.artistName || '').trim().toLowerCase();
+                              const existingArtist =
+                                artistAccounts.find(a => a.id === r.artistId) ||
+                                artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName && a.isVerified) ||
+                                artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName && a.status === 'APPROVED') ||
+                                artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName);
                               const avatarImg = existingArtist?.avatar || "https://picsum.photos/300";
 
                               const statusBadge = 
@@ -3768,14 +3773,14 @@ export const ArtistHub = () => {
                                               <span>Открыть заявку</span>
                                               <Maximize2 size={12} className="shrink-0 opacity-80" />
                                           </button>
-                                          {r.status !== 'APPROVED' && (
+                                          {(r.status !== 'APPROVED' || !existingArtist?.isVerified) && (
                                               <button 
                                                   type="button"
-                                                  onClick={() => approveVerificationRequest(r.id)} 
+                                                  onClick={() => void approveVerificationRequest(r.id)} 
                                                   className="flex-1 sm:flex-initial border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500 hover:text-black text-emerald-400 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 shadow-sm"
                                               >
                                                   <Check size={13} strokeWidth={3} className="shrink-0" />
-                                                  <span>Принять</span>
+                                                  <span>{r.status === 'APPROVED' ? 'Выдать галочку' : 'Принять'}</span>
                                               </button>
                                           )}
                                           {r.status !== 'REJECTED' && (
@@ -5053,9 +5058,16 @@ export const ArtistHub = () => {
                 ? Math.max(1, Math.ceil((30 * 24 * 60 * 60 * 1000 - (Date.now() - new Date(myVerificationRequest.rejectedAt).getTime())) / (24 * 60 * 60 * 1000)))
                 : 30;
 
+              const matchingArtistAcc = currentArtist
+                ? (artistAccounts.find(a => a.id === currentArtist.id) ||
+                   artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === (currentArtist.artistName || '').trim().toLowerCase() && a.isVerified) ||
+                   artistAccounts.find(a => (a.username || '').trim().toLowerCase() === (currentArtist.username || '').trim().toLowerCase()))
+                : undefined;
+              const isCurrentArtistVerified = Boolean(currentArtist?.isVerified || matchingArtistAcc?.isVerified);
+
               return (
                 <div className="mb-8 w-full shrink-0">
-                  {currentArtist?.isVerified ? (
+                  {isCurrentArtistVerified ? (
                     /* Verified: Compact block in the style of other cards */
                     <div
                       onClick={() => setVerificationModalOpen(true)}
@@ -7281,9 +7293,12 @@ export const ArtistHub = () => {
   const renderVerificationDetailModal = () => {
     if (!selectedVerificationRequest) return null;
     const req = selectedVerificationRequest;
-    const existingArtist = artistAccounts.find(a => 
-      a.id === req.artistId || (a.artistName || '').toLowerCase() === (req.artistName || '').toLowerCase()
-    );
+    const targetName = (req.artistName || '').trim().toLowerCase();
+    const existingArtist =
+      artistAccounts.find(a => a.id === req.artistId) ||
+      artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName && a.isVerified) ||
+      artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName && a.status === 'APPROVED') ||
+      artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === targetName);
     const avatarImg = existingArtist?.avatar || "https://picsum.photos/300";
 
     const statusBadge = 
@@ -7511,17 +7526,17 @@ export const ArtistHub = () => {
                 </button>
               )}
 
-              {req.status !== 'APPROVED' && (
+              {(req.status !== 'APPROVED' || !existingArtist?.isVerified) && (
                 <button
                   type="button"
                   onClick={() => {
-                    approveVerificationRequest(req.id);
+                    void approveVerificationRequest(req.id);
                     setSelectedVerificationRequest(null);
                   }}
                   className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-black shadow-md transition flex items-center gap-1.5"
                 >
                   <Check size={14} strokeWidth={3} />
-                  <span>Принять</span>
+                  <span>{req.status === 'APPROVED' ? 'Выдать галочку' : 'Принять'}</span>
                 </button>
               )}
 
