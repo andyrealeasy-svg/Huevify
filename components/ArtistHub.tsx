@@ -10,16 +10,18 @@ import {
 import { DistributionTrack, ReleaseType, ReleaseRequest, ReleaseDraft, Track, ArtistVerificationRequest } from '../types.ts';
 import { CustomSelect } from './CustomSelect.tsx';
 import { SupabaseService, isSupabaseConfigured, OrphanScanResult, OrphanCleanupResult, AudioCompressionCandidate } from '../services/supabase.ts';
-import { compressAudioUrlToMp3 } from '../utils/audioCompressor.ts';
+import { compressAudioFileToMp3, compressAudioUrlToMp3 } from '../utils/audioCompressor.ts';
 import { StorageService } from '../services/storage.ts';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { LyricsSyncModal } from './LyricsSyncModal.tsx';
 import { ArtistVerificationModal } from './ArtistVerificationModal.tsx';
+import { EditorialArtistModal } from './EditorialArtistModal.tsx';
+import { EditorialModerationView } from './EditorialModerationView.tsx';
 import { SmartImage } from './SmartImage.tsx';
 import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
 import { formatNumericReleaseDate, formatReleaseDateDisplay, extractReleaseDateParts, getReleaseTimestamp, getGlobalNowMs } from '../utils/dateUtils.ts';
 
-type HubView = 'AUTH' | 'ARTIST_DASH' | 'MOD_DASH' | 'DISTRIBUTION' | 'PROFILE_EDIT' | 'ARTIST_PICK' | 'MOD_CREDENTIALS' | 'MOD_ALL_RELEASES' | 'MOD_SETTINGS' | 'MOD_ALL_TRACKS';
+type HubView = 'AUTH' | 'ARTIST_DASH' | 'MOD_DASH' | 'DISTRIBUTION' | 'PROFILE_EDIT' | 'ARTIST_PICK' | 'MOD_CREDENTIALS' | 'MOD_ALL_RELEASES' | 'MOD_SETTINGS' | 'MOD_EDITORIAL_PLAYLISTS';
 
 export const CLASSIC_GENRES = ['Поп', 'Рэп/Хип-Хоп', 'РнБ', 'Электроника'] as const;
 
@@ -61,9 +63,10 @@ export const ArtistHub = () => {
     releaseRequests, profileEditRequests, approveArtist, rejectArtist,
     approveRelease, rejectRelease, approveProfileEdit, rejectProfileEdit,
     verificationRequests, startReviewVerificationRequest, approveVerificationRequest, rejectVerificationRequest, getArtistVerificationCriteria,
+    editorialPlaylists, editorialSubmissions,
     submitRelease, updateReleaseRequest, getArtistStats, submitProfileEdit, hasModerator, existingArtists,
     deleteRelease, getTrackByHueq, tracks, setTracks, albums, playlists, showNotification, deleteArtistAccount, getTrackCover, getAlbumCover,
-    changeArtistPassword, changeModeratorPassword, deleteLegacyTrack, t,
+    changeArtistPassword, changeModeratorPassword, t,
     appSettings, dailyChart, goToArtist,
     currentTrack, setCurrentTrack, isPlaying, playTrack, togglePlay,
     reloadArtistAndModerationData, trackPlaysStatus
@@ -214,8 +217,9 @@ export const ArtistHub = () => {
   const [compError, setCompError] = useState<string | null>(null);
   const compAbortRef = useRef<AbortController | null>(null);
 
-  // Verification State
+  // Verification & Editorial State
   const [isVerificationModalOpen, setVerificationModalOpen] = useState(false);
+  const [isEditorialModalOpen, setEditorialModalOpen] = useState(false);
   const [selectedVerificationRequest, setSelectedVerificationRequest] = useState<ArtistVerificationRequest | null>(null);
   const [rejectModalReqId, setRejectModalReqId] = useState<string | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState('');
@@ -361,6 +365,13 @@ export const ArtistHub = () => {
   const [draggedTrackIdx, setDraggedTrackIdx] = useState<number | null>(null);
   const [dragOverTrackIdx, setDragOverTrackIdx] = useState<number | null>(null);
   const [trackToAttachAudioIdx, setTrackToAttachAudioIdx] = useState<number | null>(null);
+  const [trackUploadProgress, setTrackUploadProgress] = useState<{
+      currentIndex: number;
+      totalFiles: number;
+      fileName: string;
+      stage: string;
+      percent: number;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
@@ -845,11 +856,6 @@ export const ArtistHub = () => {
       return [...releaseRequests, ...legacyAlbumsAsReleases].sort((a, b) => new Date(b.releaseDate).getTime() - new Date(a.releaseDate).getTime());
   }, [isArtistHubOpen, view, albums, releaseRequests, tracks]);
 
-  const modAllTracksInput = useMemo(() => {
-      if (!isArtistHubOpen || view !== 'MOD_ALL_TRACKS') return [] as Track[];
-      return tracks;
-  }, [isArtistHubOpen, view, tracks]);
-
   const myReleasesMemo = useMemo(() => {
       if (!isArtistHubOpen || !currentArtist || view !== 'ARTIST_DASH') return [] as any[];
 
@@ -929,7 +935,6 @@ export const ArtistHub = () => {
   const paginatedModProfiles = useInfinitePagination(modDashLists.displayProfiles, 25, `mod_prof:${modSearch}:${modSortOrder}:${modTab}:${view}`);
   const paginatedModVerifications = useInfinitePagination(modDashLists.displayVerifications, 25, `mod_ver:${modSearch}:${modSortOrder}:${modTab}:${view}`);
   const paginatedModAllReleases = useInfinitePagination(modAllReleasesMemo, 25, `mod_all_rel:${view}`);
-  const paginatedModAllTracks = useInfinitePagination(modAllTracksInput, 25, `mod_all_trk:${view}`);
 
   if (!isArtistHubOpen) return null;
 
@@ -1042,58 +1047,142 @@ export const ArtistHub = () => {
   };
 
   // --- Distribution Handlers ---
+  const compressAndUploadReleaseTrack = async (
+      file: File,
+      index: number,
+      totalFiles: number
+  ): Promise<{
+      finalUrl: string;
+      duration: number;
+      compressed: boolean;
+      savedPercent?: number;
+  }> => {
+      const baseTitle = file.name.replace(/\.[^/.]+$/, "") || "track";
+      const stageLabels: Record<'downloading' | 'decoding' | 'encoding' | 'uploading', string> = {
+          downloading: 'Чтение файла',
+          decoding: 'Декодирование аудио',
+          encoding: 'Сжатие в 160k MP3',
+          uploading: 'Загрузка в облако',
+      };
+
+      let uploadSource: File | Blob = file;
+      let uploadFileName = file.name;
+      let compressed = false;
+      let savedPercent: number | undefined;
+      let duration = 0;
+
+      setTrackUploadProgress({
+          currentIndex: index + 1,
+          totalFiles,
+          fileName: baseTitle,
+          stage: stageLabels.downloading,
+          percent: 5,
+      });
+
+      try {
+          const outcome = await compressAudioFileToMp3(file, {
+              targetKbps: 160,
+              minSavingsPercent: 3,
+              onProgress: (stage, percent) => {
+                  setTrackUploadProgress({
+                      currentIndex: index + 1,
+                      totalFiles,
+                      fileName: baseTitle,
+                      stage: stageLabels[stage],
+                      percent,
+                  });
+              },
+          });
+
+          if (outcome.durationSec > 0) {
+              duration = outcome.durationSec;
+          }
+
+          if (outcome.status === 'compressed' && outcome.compressedBlob) {
+              uploadSource = outcome.compressedBlob;
+              uploadFileName = `${baseTitle}_160k.mp3`;
+              compressed = true;
+              savedPercent = outcome.savedPercent;
+          }
+      } catch (compErr) {
+          console.warn(`Auto-compression skipped for ${file.name}, uploading original:`, compErr);
+      }
+
+      if (!duration || duration <= 0) {
+          duration = await getAudioDuration(file);
+      }
+
+      setTrackUploadProgress({
+          currentIndex: index + 1,
+          totalFiles,
+          fileName: baseTitle,
+          stage: stageLabels.uploading,
+          percent: 99,
+      });
+
+      let finalUrl: string | null = null;
+      if (isSupabaseConfigured()) {
+          try {
+              finalUrl = await SupabaseService.uploadMedia(uploadSource, 'tracks', uploadFileName);
+          } catch (err) {
+              console.warn("Storage audio upload error:", err);
+          }
+      }
+
+      if (!finalUrl) {
+          try {
+              finalUrl = URL.createObjectURL(uploadSource);
+          } catch {
+              finalUrl = "";
+          }
+      }
+
+      return { finalUrl, duration, compressed, savedPercent };
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (!files || files.length === 0) return;
 
       const fileList = Array.from(files);
-      showNotification(`Подготовка и загрузка (${fileList.length} файлов)...`, "info");
-
-      for (const file of fileList) {
-          try {
-              const duration = await getAudioDuration(file);
-              let finalUrl: string | null = null;
-
-              if (isSupabaseConfigured()) {
-                  try {
-                      finalUrl = await SupabaseService.uploadMedia(file, 'tracks', file.name);
-                  } catch (err) {
-                      console.warn("Storage audio upload error:", err);
-                  }
-              }
-
-              // Fallback to Blob URL if cloud failed or not configured
-              if (!finalUrl) {
-                  try {
-                      finalUrl = URL.createObjectURL(file);
-                  } catch (e) {
-                      finalUrl = "";
-                  }
-                  showNotification(`Трек "${file.name.replace(/\.[^/.]+$/, "")}" добавлен`, "info");
-              } else {
-                  showNotification(`Трек "${file.name.replace(/\.[^/.]+$/, "")}" успешно загружен!`, "success");
-              }
-
-              const generatedHueq = generateHUEQ();
-              const newTrack: DistributionTrack = {
-                  id: getTrackIdFromHueq(generatedHueq),
-                  title: file.name.replace(/\.[^/.]+$/, ""),
-                  explicit: false,
-                  mainArtists: [],
-                  genre: distGenre || "Pop",
-                  duration: duration,
-                  fileUrl: finalUrl,
-                  generatedHueq
-              };
-
-              setDistTracks(prev => [...prev, newTrack]);
-          } catch (err) {
-              console.error("File upload error:", err);
-              showNotification(`Ошибка загрузки ${file.name}`, "error");
-          }
-      }
-
       e.target.value = '';
+      showNotification(`Подготовка и сжатие в 160k MP3 (${fileList.length} ${fileList.length === 1 ? 'файл' : fileList.length < 5 ? 'файла' : 'файлов'})...`, "info");
+
+      try {
+          for (let idx = 0; idx < fileList.length; idx++) {
+              const file = fileList[idx];
+              const baseTitle = file.name.replace(/\.[^/.]+$/, "");
+              try {
+                  const { finalUrl, duration, compressed, savedPercent } = await compressAndUploadReleaseTrack(file, idx, fileList.length);
+
+                  if (finalUrl && !finalUrl.startsWith('blob:')) {
+                      const savedInfo = compressed && savedPercent ? ` (сжат до 160k MP3, -${savedPercent}%)` : '';
+                      showNotification(`Трек "${baseTitle}" успешно загружен${savedInfo}!`, "success");
+                  } else {
+                      showNotification(`Трек "${baseTitle}" добавлен`, "info");
+                  }
+
+                  const generatedHueq = generateHUEQ();
+                  const newTrack: DistributionTrack = {
+                      id: getTrackIdFromHueq(generatedHueq),
+                      title: baseTitle,
+                      explicit: false,
+                      mainArtists: [],
+                      genre: distGenre || "Pop",
+                      duration: duration,
+                      fileUrl: finalUrl,
+                      generatedHueq
+                  };
+
+                  setDistTracks(prev => [...prev, newTrack]);
+              } catch (err) {
+                  console.error("File upload error:", err);
+                  showNotification(`Ошибка загрузки ${file.name}`, "error");
+              }
+          }
+      } finally {
+          setTrackUploadProgress(null);
+      }
   };
 
   const updateTrack = (idx: number, field: keyof DistributionTrack, val: any) => {
@@ -1217,47 +1306,39 @@ export const ArtistHub = () => {
   // Attach audio to a specific track
   const handleAttachAudioToTrack = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (!file || trackToAttachAudioIdx === null) return;
+      const targetIdx = trackToAttachAudioIdx;
+      e.target.value = '';
+      if (!file || targetIdx === null) return;
 
-      showNotification(`Загрузка аудио для трека...`, "info");
+      const baseTitle = file.name.replace(/\.[^/.]+$/, "");
+      showNotification(`Сжатие в 160k MP3 и загрузка аудио для трека...`, "info");
       try {
-          const duration = await getAudioDuration(file);
-          let finalUrl: string | null = null;
-          if (isSupabaseConfigured()) {
-              try {
-                  finalUrl = await SupabaseService.uploadMedia(file, 'tracks', file.name);
-              } catch (err) {
-                  console.warn("Storage audio upload error:", err);
-              }
-          }
-          if (!finalUrl) {
-              try {
-                  finalUrl = URL.createObjectURL(file);
-              } catch {}
-          }
+          const { finalUrl, duration, compressed, savedPercent } = await compressAndUploadReleaseTrack(file, 0, 1);
           setDistTracks(prev => {
               const next = [...prev];
-              if (next[trackToAttachAudioIdx]) {
-                  const generatedHueq = next[trackToAttachAudioIdx].generatedHueq || generateHUEQ();
-                  next[trackToAttachAudioIdx] = {
-                      ...next[trackToAttachAudioIdx],
-                      id: next[trackToAttachAudioIdx].id || getTrackIdFromHueq(generatedHueq),
+              if (next[targetIdx]) {
+                  const generatedHueq = next[targetIdx].generatedHueq || generateHUEQ();
+                  next[targetIdx] = {
+                      ...next[targetIdx],
+                      id: next[targetIdx].id || getTrackIdFromHueq(generatedHueq),
                       generatedHueq,
                       fileUrl: finalUrl || "",
                       duration: duration,
                       isEmpty: false,
                       isUnreleased: false,
-                      title: next[trackToAttachAudioIdx].title || file.name.replace(/\.[^/.]+$/, "")
+                      title: next[targetIdx].title || baseTitle
                   };
               }
               return next;
           });
-          showNotification("Аудиофайл успешно прикреплен к треку!", "success");
+          const savedInfo = compressed && savedPercent ? ` (160k MP3, -${savedPercent}%)` : '';
+          showNotification(`Аудиофайл успешно прикреплен к треку${savedInfo}!`, "success");
       } catch (err) {
           showNotification("Ошибка при загрузке аудиофайла", "error");
+      } finally {
+          setTrackUploadProgress(null);
+          setTrackToAttachAudioIdx(null);
       }
-      e.target.value = '';
-      setTrackToAttachAudioIdx(null);
   };
 
   // Track Artist Tag Handlers
@@ -2083,82 +2164,6 @@ export const ArtistHub = () => {
       </div>
       );
   };
-
-  const renderModAllTracks = () => (
-      <div className="w-full h-full flex flex-col p-6 relative animate-fade-in">
-          <div className="flex items-center gap-4 mb-8 shrink-0">
-               <button 
-                 onClick={() => setView('MOD_DASH')} 
-                 className={`text-secondary hover:text-white transition ${
-                   isLiquidGlass ? 'max-md:w-9 max-md:h-9 max-md:rounded-full max-md:bg-white/[0.12] max-md:backdrop-blur-xl max-md:border max-md:border-white/15 max-md:flex max-md:items-center max-md:justify-center' : ''
-                 }`}
-               >
-                 <ArrowLeft size={24}/>
-               </button>
-               <h1 className="text-2xl md:text-3xl font-bold flex items-center gap-3"><ListMusic className="text-primary"/> {t('manageTracks')}</h1>
-          </div>
-
-          <div className={`p-4 rounded-xl mb-4 text-sm text-secondary border ${
-            isLiquidGlass
-              ? 'max-md:bg-white/[0.06] max-md:backdrop-blur-xl max-md:border-white/10 md:bg-surface-highlight/20 md:border-transparent'
-              : 'bg-surface-highlight/20 border-transparent'
-          }`}>
-              Only automatically generated test tracks (ID starts with 't') can be deleted individually here. User uploaded tracks must be managed via Releases.
-          </div>
-
-          <div className={`flex-1 overflow-y-auto rounded-xl border ${
-            isLiquidGlass
-              ? 'max-md:bg-white/[0.06] max-md:backdrop-blur-2xl max-md:border-white/15 max-md:shadow-[0_8px_32px_rgba(0,0,0,0.4)] md:bg-surface md:border-surface-highlight'
-              : 'bg-surface border-surface-highlight'
-          }`}>
-              <table className="w-full text-left border-collapse">
-                  <thead className="bg-surface-highlight/70 text-secondary text-xs uppercase font-bold sticky top-0 z-10 backdrop-blur-md">
-                      <tr>
-                          <th className="p-4">{t('trackTitle')}</th>
-                          <th className="p-4">{t('artist')}</th>
-                          <th className="p-4">Album</th>
-                          <th className="p-4">ID</th>
-                          <th className="p-4 text-right">{t('delete')}</th>
-                      </tr>
-                  </thead>
-                  <tbody>
-                      {tracks.length === 0 && (
-                          <tr>
-                              <td colSpan={5} className="p-8 text-center text-secondary">
-                                  {t('noTracks')}
-                              </td>
-                          </tr>
-                      )}
-                      {paginatedModAllTracks.visibleItems.map(t => {
-                          const isTest = t.id.startsWith('t');
-                          return (
-                          <tr key={t.id} className="border-b border-white/5 hover:bg-white/5 transition">
-                              <td className="p-4 flex items-center gap-3">
-                                  <SmartImage src={getTrackCover(t)} thumbSrc={t.coverThumb} useThumb={true} alt={t.title} className="w-8 h-8 rounded object-cover" />
-                                  <span className="font-bold">{t.title}</span>
-                              </td>
-                              <td className="p-4 text-sm">{t.artist}</td>
-                              <td className="p-4 text-sm text-secondary">{t.album}</td>
-                              <td className="p-4 text-xs font-mono text-secondary">{t.id}</td>
-                              <td className="p-4 text-right">
-                                  {isTest ? (
-                                      <button onClick={() => deleteLegacyTrack(t.id)} className="text-secondary hover:text-red-500 transition">
-                                          <Trash2 size={18}/>
-                                      </button>
-                                  ) : (
-                                      <span className="text-xs text-secondary opacity-50">Locked</span>
-                                  )}
-                              </td>
-                          </tr>
-                      )})}
-                  </tbody>
-              </table>
-              <div ref={paginatedModAllTracks.sentinelRef} className="h-6 flex items-center justify-center">
-                  {paginatedModAllTracks.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
-              </div>
-          </div>
-      </div>
-  );
 
   const formatBytesMb = (bytes: number): string => {
       if (!bytes || bytes <= 0) return '0.00 МБ';
@@ -3128,6 +3133,8 @@ export const ArtistHub = () => {
           totalModerationCount
       } = modDashLists;
 
+      const pendingEditorialCount = editorialSubmissions.filter(s => s.status === 'PENDING').length;
+
       return (
       <div className="w-full h-full flex flex-col p-3.5 sm:p-6 relative overflow-y-auto animate-fade-in pb-12">
           <div className="flex justify-between items-center mb-6 sm:mb-8 shrink-0">
@@ -3191,15 +3198,20 @@ export const ArtistHub = () => {
                     <span className="text-xs sm:text-sm">{t('manageReleases')}</span>
                 </button>
                 <button 
-                  onClick={() => setView('MOD_ALL_TRACKS')} 
-                  className={`p-4 sm:p-6 rounded-2xl flex flex-col items-center justify-center gap-2 transition font-bold h-24 sm:h-28 md:h-32 hover:scale-105 w-full ${
+                  onClick={() => setView('MOD_EDITORIAL_PLAYLISTS')} 
+                  className={`relative p-4 sm:p-6 rounded-2xl flex flex-col items-center justify-center gap-2 transition font-bold h-24 sm:h-28 md:h-32 hover:scale-105 w-full ${
                     isLiquidGlass
                       ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:shadow-[0_6px_24px_-4px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)] max-md:rounded-2xl md:bg-surface md:border md:border-surface-highlight md:hover:bg-surface-highlight'
                       : 'bg-surface border border-surface-highlight hover:bg-surface-highlight'
                   }`}
                 >
-                    <ListMusic size={24} className="text-secondary"/>
-                    <span className="text-xs sm:text-sm">{t('manageTracks')}</span>
+                    {pendingEditorialCount > 0 && (
+                      <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-primary text-black shadow-sm">
+                        {pendingEditorialCount}
+                      </span>
+                    )}
+                    <ListMusic size={24} className={pendingEditorialCount > 0 ? 'text-primary' : 'text-secondary'}/>
+                    <span className="text-xs sm:text-sm text-center leading-tight">Плейлисты Huevify</span>
                 </button>
                 <button 
                   onClick={() => setView('MOD_CREDENTIALS')} 
@@ -4164,6 +4176,30 @@ export const ArtistHub = () => {
                   <input type="file" ref={fileInputRef} className="hidden" accept="audio/*" multiple onChange={handleFileUpload} />
                   <input type="file" ref={attachAudioInputRef} className="hidden" accept="audio/*" onChange={handleAttachAudioToTrack} />
 
+                  {/* Auto-compression & Upload Progress */}
+                  {trackUploadProgress && (
+                      <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 flex flex-col gap-2">
+                          <div className="flex items-center justify-between gap-3 text-xs">
+                              <span className="inline-flex items-center gap-2 text-white font-medium min-w-0">
+                                  <Loader2 size={15} className="animate-spin text-primary shrink-0" />
+                                  <span className="truncate">
+                                      {trackUploadProgress.stage}: {trackUploadProgress.fileName}
+                                      {trackUploadProgress.totalFiles > 1 ? ` (${trackUploadProgress.currentIndex}/${trackUploadProgress.totalFiles})` : ''}
+                                  </span>
+                              </span>
+                              <span className="font-mono tabular-nums text-secondary shrink-0">
+                                  {trackUploadProgress.percent}%
+                              </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                  className="h-full bg-primary transition-all duration-150"
+                                  style={{ width: `${trackUploadProgress.percent}%` }}
+                              />
+                          </div>
+                      </div>
+                  )}
+
                   {/* Track Cards List (no internal scroll, stacks vertically) */}
                   <div className="flex flex-col gap-3">
                       {distTracks.map((track, i) => {
@@ -5046,6 +5082,79 @@ export const ArtistHub = () => {
                     </div>
                 </div>
             )}
+
+            {/* Editorial Playlists Block positioned right above Verification */}
+            {currentArtist && (() => {
+              const myArtistLower = (currentArtist.artistName || '').trim().toLowerCase();
+              const mySubmissions = editorialSubmissions.filter(s =>
+                s.artistId === currentArtist.id ||
+                (s.artistName || '').trim().toLowerCase() === myArtistLower
+              );
+              const myPendingCount = mySubmissions.filter(s => s.status === 'PENDING').length;
+              const myUnseenCount = mySubmissions.filter(s => s.status !== 'PENDING' && !s.artistSeenDecision).length;
+              const myArtistTrackIds = new Set(
+                tracks
+                  .filter(t => (t.artist || '').trim().toLowerCase() === myArtistLower)
+                  .map(t => t.id)
+              );
+              const playlistsContainingCount = editorialPlaylists.filter(pl =>
+                pl.trackIds.some(tid => myArtistTrackIds.has(tid))
+              ).length;
+
+              return (
+                <div className="mb-3 w-full shrink-0">
+                  <div
+                    onClick={() => setEditorialModalOpen(true)}
+                    className={`p-4 sm:p-5 rounded-xl flex items-center justify-between cursor-pointer transition hover:scale-[1.01] active:scale-[0.99] group border ${
+                      isLiquidGlass
+                        ? 'max-md:bg-white/[0.08] max-md:backdrop-blur-2xl max-md:border-white/20 max-md:shadow-[0_6px_24px_-4px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.2)] max-md:rounded-2xl md:bg-surface md:border-surface-highlight md:hover:border-primary/40 md:shadow-sm'
+                        : 'bg-surface border-surface-highlight hover:border-primary/40 shadow-sm'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-primary/15 border border-primary/30 text-primary flex items-center justify-center shrink-0 shadow-sm">
+                        <ListMusic size={20} />
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm sm:text-base text-white group-hover:text-primary transition truncate">
+                            Плейлисты Huevify
+                          </span>
+                          {myUnseenCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/20 text-primary border border-primary/30">
+                              Новое решение: {myUnseenCount}
+                            </span>
+                          ) : myPendingCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              На модерации: {myPendingCount}
+                            </span>
+                          ) : playlistsContainingCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-white/80 border border-white/15">
+                              В плейлистах: {playlistsContainingCount}
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary/15 text-primary border border-primary/25">
+                              Питчинг
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-secondary truncate mt-0.5">
+                          {myUnseenCount > 0
+                            ? 'Модерация приняла решение по вашей заявке'
+                            : myPendingCount > 0
+                            ? 'Ожидается решение редакции Huevify'
+                            : 'Предложить трек в редакционные плейлисты'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-secondary group-hover:text-white text-xs font-semibold shrink-0 pl-3">
+                      <span className="hidden sm:inline">Открыть</span>
+                      <ChevronRight size={16} />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Verification Block positioned right before My Releases */}
             {(() => {
@@ -7662,7 +7771,9 @@ export const ArtistHub = () => {
         )}
         {view === 'MOD_CREDENTIALS' && renderModCredentials()}
         {view === 'MOD_ALL_RELEASES' && renderModAllReleases()}
-        {view === 'MOD_ALL_TRACKS' && renderModAllTracks()}
+        {view === 'MOD_EDITORIAL_PLAYLISTS' && (
+            <EditorialModerationView onBack={() => setView('MOD_DASH')} />
+        )}
         {view === 'MOD_SETTINGS' && (
             <div className="flex-1 overflow-y-auto w-full min-h-0 p-4 sm:p-6 flex justify-center items-start">
                 {renderModSettings()}
@@ -7674,6 +7785,12 @@ export const ArtistHub = () => {
             <ArtistVerificationModal
                 isOpen={isVerificationModalOpen}
                 onClose={() => setVerificationModalOpen(false)}
+            />
+        )}
+        {isEditorialModalOpen && (
+            <EditorialArtistModal
+                isOpen={isEditorialModalOpen}
+                onClose={() => setEditorialModalOpen(false)}
             />
         )}
         {selectedVerificationRequest && renderVerificationDetailModal()}

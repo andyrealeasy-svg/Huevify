@@ -1,8 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest, Wrapped2026Summary, WrappedSoundtrackSnippet } from '../types';
+import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, WeeklyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest, Wrapped2026Summary, WrappedSoundtrackSnippet, EditorialPlaylist, EditorialPlaylistSubmission } from '../types';
 import { FilebaseService } from './filebase';
 import { StorageService } from './storage';
 import { WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO } from '../utils/wrapped2026';
+import { normalizeEditorialPlaylists } from '../utils/editorialPlaylists';
 import { getGlobalNowMs } from '../utils/dateUtils';
 
 const metaEnv = (import.meta as any).env || {};
@@ -1890,6 +1891,67 @@ return null;
     });
   },
 
+  async fetchWeeklyPlaysRange(fromISO: string, toISO: string): Promise<Record<string, number> | null> {
+    if (!supabase) return null;
+    return dedupeRequest(`weekly_plays_range:${fromISO}:${toISO}`, async () => {
+      try {
+        const PAGE_SIZE = 1000;
+        const map: Record<string, number> = {};
+        let from = 0;
+
+        while (true) {
+          const { data, error } = await supabase
+            .rpc('fetch_weekly_plays_range', {
+              p_from: fromISO,
+              p_to: toISO
+            })
+            .order('track_id', { ascending: true })
+            .range(from, from + PAGE_SIZE - 1);
+
+          if (error) {
+            console.warn('Supabase fetchWeeklyPlaysRange fallback to 7-day range:', error.message);
+            // Graceful fallback: aggregate 7 daily 24h slices using fetchDailyPlaysRange
+            const startMs = new Date(fromISO).getTime();
+            const endMs = new Date(toISO).getTime();
+            if (isNaN(startMs) || isNaN(endMs) || endMs <= startMs) return null;
+            const DAY_MS = 24 * 60 * 60 * 1000;
+            const slices: Array<{ s: string; e: string }> = [];
+            for (let cur = startMs; cur < endMs; cur += DAY_MS) {
+              slices.push({
+                s: new Date(cur).toISOString(),
+                e: new Date(Math.min(endMs, cur + DAY_MS)).toISOString()
+              });
+            }
+            const results = await Promise.all(slices.map(sl => this.fetchDailyPlaysRange(sl.s, sl.e)));
+            if (results.every(r => r === null)) return null;
+            const combined: Record<string, number> = {};
+            results.forEach(res => {
+              if (!res) return;
+              Object.entries(res).forEach(([tid, count]) => {
+                combined[tid] = (combined[tid] || 0) + (Number(count) || 0);
+              });
+            });
+            return combined;
+          }
+
+          const rows = data || [];
+          rows.forEach((row: any) => {
+            if (row.track_id) map[row.track_id] = Number(row.total_plays) || 0;
+          });
+          if (rows.length < PAGE_SIZE) {
+            break;
+          }
+          from += PAGE_SIZE;
+        }
+
+        return map;
+      } catch (e) {
+        console.warn('Supabase fetchWeeklyPlaysRange failed:', e);
+        return null;
+      }
+    });
+  },
+
   async fetchDailyPlaysSince(sinceISO: string): Promise<Record<string, number> | null> {
     if (!supabase) return null;
     return dedupeRequest(`daily_plays_since:${sinceISO}`, async () => {
@@ -2050,6 +2112,79 @@ return null;
       return false;
     }
   },
+
+  // --- WEEKLY CHART & SNAPSHOTS ---
+  async fetchWeeklyChart(): Promise<{ chart: WeeklyChartTrack[]; snapshot: Record<string, number>; lastUpdate: string | null } | null> {
+    if (!supabase) return null;
+    return dedupeRequest('weekly_chart', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('weekly_chart')
+          .select('track_id, track_data, weekly_plays');
+        if (error) {
+          console.warn('Supabase fetchWeeklyChart error:', error.message);
+          return null;
+        }
+        if (!data || data.length === 0) return null;
+
+        const chart: WeeklyChartTrack[] = [];
+        let snapshot: Record<string, number> = {};
+        let lastUpdate: string | null = null;
+
+        data.forEach((row: any) => {
+          if (row.track_id === '__META__') {
+            snapshot = row.track_data?.snapshot || {};
+            lastUpdate = row.track_data?.lastUpdate || null;
+          } else if (row.track_data) {
+            const wPlays = Number(row.weekly_plays) || Number(row.track_data?.weeklyPlays) || Number(row.track_data?.dailyPlays) || 0;
+            chart.push({
+              ...row.track_data,
+              dailyPlays: wPlays,
+              weeklyPlays: wPlays
+            });
+          }
+        });
+
+        chart.sort((a, b) => (b.weeklyPlays ?? b.dailyPlays ?? 0) - (a.weeklyPlays ?? a.dailyPlays ?? 0));
+
+        return { chart, snapshot, lastUpdate };
+      } catch (e) {
+        console.warn('Supabase fetchWeeklyChart failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async saveWeeklyChart(chart: WeeklyChartTrack[], snapshot: Record<string, number>, lastUpdate: string | null): Promise<boolean> {
+    if (!supabase) return false;
+    try {
+      await supabase.from('weekly_chart').delete().neq('track_id', '___NEVER_MATCH___');
+
+      const rows = chart.map(t => ({
+        track_id: t.id,
+        track_data: t,
+        weekly_plays: Number(t.weeklyPlays ?? t.dailyPlays) || 0,
+        updated_at: new Date().toISOString()
+      }));
+
+      rows.push({
+        track_id: '__META__',
+        track_data: { snapshot, lastUpdate } as any,
+        weekly_plays: 0,
+        updated_at: new Date().toISOString()
+      });
+
+      const { error } = await supabase.from('weekly_chart').upsert(rows, { onConflict: 'track_id' });
+      if (error) {
+        console.warn('Supabase saveWeeklyChart error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase saveWeeklyChart failed:', e);
+      return false;
+    }
+  },
 
   // --- PROFILE EDIT REQUESTS ---
   async fetchProfileEditRequests(): Promise<ProfileEditRequest[] | null> {
@@ -2215,7 +2350,9 @@ return null;
           .on('postgres_changes', { event: '*', schema: 'public', table: 'releases' }, () => onUpdate('releases'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_accounts' }, () => onUpdate('artist_accounts'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests' }, () => onUpdate('profile_edit_requests'))
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests' }, () => onUpdate('artist_verification_requests'));
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests' }, () => onUpdate('artist_verification_requests'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlists' }, () => onUpdate('editorial_playlists'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlist_submissions' }, () => onUpdate('editorial_playlist_submissions'));
       } else if (options.artistId) {
         const aid = options.artistId;
         channel
@@ -2223,7 +2360,9 @@ return null;
           .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_accounts', filter: `id=eq.${aid}` }, () => onUpdate('artist_accounts'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests', filter: `artist_id=eq.${aid}` }, () => onUpdate('profile_edit_requests'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests', filter: `artist_id=eq.${aid}` }, () => onUpdate('artist_verification_requests'))
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'release_drafts', filter: `artist_id=eq.${aid}` }, () => onUpdate('release_drafts'));
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'release_drafts', filter: `artist_id=eq.${aid}` }, () => onUpdate('release_drafts'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlists' }, () => onUpdate('editorial_playlists'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlist_submissions', filter: `artist_id=eq.${aid}` }, () => onUpdate('editorial_playlist_submissions'));
       }
 
       channel.subscribe();
@@ -3625,6 +3764,186 @@ return null;
     } catch (e) {
       console.warn('Supabase saveWrapped2026Playlist failed:', e);
       return playlist;
+    }
+  },
+
+  // --- EDITORIAL PLAYLISTS & SUBMISSIONS ---
+  async fetchEditorialPlaylists(): Promise<EditorialPlaylist[] | null> {
+    if (!supabase) return null;
+    return dedupeRequest('editorial_playlists:list', async () => {
+      try {
+        const { data, error } = await supabase
+          .from('editorial_playlists')
+          .select('id, slug, name, description, max_tracks, track_ids, accent_theme, display_order, updated_at, created_at')
+          .order('display_order', { ascending: true });
+
+        if (error) {
+          console.warn('Supabase fetchEditorialPlaylists error:', error.message);
+          return null;
+        }
+
+        const mapped: EditorialPlaylist[] = (data || []).map((row: any) => ({
+          id: String(row.id),
+          slug: String(row.slug || row.id),
+          name: String(row.name || ''),
+          description: String(row.description || ''),
+          maxTracks: Number(row.max_tracks) || 15,
+          trackIds: Array.isArray(row.track_ids) ? row.track_ids.map(String) : [],
+          accentTheme: row.accent_theme || 'top_hits',
+          displayOrder: Number(row.display_order) || 1,
+          updatedAt: row.updated_at || undefined,
+          createdAt: row.created_at || undefined,
+        }));
+
+        return normalizeEditorialPlaylists(mapped);
+      } catch (e) {
+        console.warn('Supabase fetchEditorialPlaylists failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async saveEditorialPlaylist(playlist: EditorialPlaylist): Promise<{ ok: boolean; error?: string }> {
+    if (!supabase) return { ok: false, error: 'Supabase не настроен' };
+    try {
+      const row = {
+        id: playlist.id,
+        slug: playlist.slug,
+        name: playlist.name,
+        description: playlist.description,
+        max_tracks: playlist.maxTracks,
+        track_ids: playlist.trackIds,
+        accent_theme: playlist.accentTheme,
+        display_order: playlist.displayOrder,
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await supabase
+        .from('editorial_playlists')
+        .upsert(row, { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase saveEditorialPlaylist error:', error.message);
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    } catch (e: any) {
+      console.warn('Supabase saveEditorialPlaylist failed:', e);
+      return { ok: false, error: e?.message || 'Ошибка сохранения плейлиста' };
+    }
+  },
+
+  async seedDefaultEditorialPlaylists(playlists: EditorialPlaylist[]): Promise<void> {
+    if (!supabase || playlists.length === 0) return;
+    try {
+      const rows = playlists.map(pl => ({
+        id: pl.id,
+        slug: pl.slug,
+        name: pl.name,
+        description: pl.description,
+        max_tracks: pl.maxTracks,
+        track_ids: pl.trackIds,
+        accent_theme: pl.accentTheme,
+        display_order: pl.displayOrder,
+      }));
+      await supabase.from('editorial_playlists').upsert(rows, { onConflict: 'id', ignoreDuplicates: true });
+    } catch (e) {
+      console.warn('Supabase seedDefaultEditorialPlaylists failed:', e);
+    }
+  },
+
+  async fetchEditorialPlaylistSubmissions(artistId?: string): Promise<EditorialPlaylistSubmission[] | null> {
+    if (!supabase) return null;
+    const key = artistId ? `editorial_subs:artist:${artistId}` : 'editorial_subs:all';
+    return dedupeRequest(key, async () => {
+      try {
+        let query = supabase
+          .from('editorial_playlist_submissions')
+          .select('id, playlist_id, artist_id, artist_name, release_id, release_title, track_id, track_title, track_hueq, status, artist_seen_decision, rejection_reason, submitted_at, reviewed_at')
+          .order('submitted_at', { ascending: false });
+
+        if (artistId) {
+          query = query.eq('artist_id', artistId);
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          console.warn('Supabase fetchEditorialPlaylistSubmissions error:', error.message);
+          return null;
+        }
+
+        return (data || []).map((row: any) => ({
+          id: String(row.id),
+          playlistId: String(row.playlist_id),
+          artistId: String(row.artist_id),
+          artistName: String(row.artist_name),
+          releaseId: String(row.release_id),
+          releaseTitle: String(row.release_title),
+          trackId: String(row.track_id),
+          trackTitle: String(row.track_title),
+          trackHueq: row.track_hueq || undefined,
+          status: row.status || 'PENDING',
+          artistSeenDecision: Boolean(row.artist_seen_decision),
+          rejectionReason: row.rejection_reason || undefined,
+          submittedAt: row.submitted_at || new Date().toISOString(),
+          reviewedAt: row.reviewed_at || undefined,
+        }));
+      } catch (e) {
+        console.warn('Supabase fetchEditorialPlaylistSubmissions failed:', e);
+        return null;
+      }
+    });
+  },
+
+  async saveEditorialPlaylistSubmission(
+    sub: EditorialPlaylistSubmission
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!supabase) return { ok: false, error: 'Supabase не настроен' };
+    try {
+      const row = {
+        id: sub.id,
+        playlist_id: sub.playlistId,
+        artist_id: sub.artistId,
+        artist_name: sub.artistName,
+        release_id: sub.releaseId,
+        release_title: sub.releaseTitle,
+        track_id: sub.trackId,
+        track_title: sub.trackTitle,
+        track_hueq: sub.trackHueq || null,
+        status: sub.status,
+        artist_seen_decision: sub.artistSeenDecision,
+        rejection_reason: sub.rejectionReason || null,
+        submitted_at: sub.submittedAt,
+        reviewed_at: sub.reviewedAt || null,
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await supabase
+        .from('editorial_playlist_submissions')
+        .upsert(row, { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase saveEditorialPlaylistSubmission error:', error.message);
+        return { ok: false, error: error.message };
+      }
+      return { ok: true };
+    } catch (e: any) {
+      console.warn('Supabase saveEditorialPlaylistSubmission failed:', e);
+      return { ok: false, error: e?.message || 'Ошибка сохранения заявки' };
+    }
+  },
+
+  async markEditorialSubmissionsSeen(ids: string[]): Promise<boolean> {
+    if (!supabase || ids.length === 0) return true;
+    try {
+      const { error } = await supabase
+        .from('editorial_playlist_submissions')
+        .update({ artist_seen_decision: true, updated_at: new Date().toISOString() })
+        .in('id', ids);
+      if (error) {
+        console.warn('Supabase markEditorialSubmissionsSeen error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase markEditorialSubmissionsSeen failed:', e);
+      return false;
     }
   }
 };

@@ -28,6 +28,7 @@ export const Sidebar = () => {
              view.type === 'ARTIST' || 
              view.type === 'ARTIST_DISCOGRAPHY' || 
              view.type === 'CHARTS' ||
+             view.type === 'WEEKLY_CHARTS' ||
              view.type === 'GENRE';
     }
     return false;

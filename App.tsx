@@ -130,6 +130,7 @@ const MainView = () => {
       case 'ARTIST': return <Library />;
       case 'ARTIST_DISCOGRAPHY': return <Library />;
       case 'CHARTS': return <Library />;
+      case 'WEEKLY_CHARTS': return <Library />;
       default: return <Home />;
     }
   };

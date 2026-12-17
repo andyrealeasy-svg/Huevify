@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../context/StoreContext.tsx';
-import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, Share2, TrendingUp, Disc3, Sparkles } from '../components/Icons.tsx';
+import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, Share2, TrendingUp, Disc3, Sparkles, Music2, BarChart2 } from '../components/Icons.tsx';
 import { ArtistDiscography } from '../components/ArtistDiscography.tsx';
 import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
 import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
@@ -17,7 +17,10 @@ import { formatReleaseDateDisplay } from '../utils/dateUtils.ts';
 import { SkeletonTrackRows } from '../components/Skeleton.tsx';
 import { DailyMixCover } from '../components/DailyMixCover.tsx';
 import { WrappedPlaylistCover } from '../components/wrapped/WrappedPlaylistCover.tsx';
+import { EditorialPlaylistCover } from '../components/EditorialPlaylistCover.tsx';
 import { WRAPPED_DATA_VERSION } from '../utils/wrapped2026.ts';
+import { HUEVIFY_LOGO_URL } from '../utils/shareCardGenerator.ts';
+import { EditorialPlaylist } from '../types.ts';
 
 const ARTIST_LOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const artistLogRequests = new Map<string, Promise<Record<string, number> | null>>();
@@ -48,7 +51,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
     getArtistStats, toggleFollowArtist, isArtistFollowed,
     getAlbumCover, artistAccounts, getTrackCover, getArtistAvatar,
     t, appSettings, openShareModal,
-    popularMode, setPopularMode
+    popularMode, setPopularMode, dailyChart, weeklyChart, editorialPlaylists
   } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const isEn = appSettings?.language === 'English';
@@ -268,6 +271,63 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   // 2. Verified artist (through verification system)
   const isVerified = Boolean(artistAccount && artistAccount.isVerified);
   const artistPhoto = artistAccount?.avatar || getArtistAvatar(artistName) || (topTracks[0] ? getTrackCover(topTracks[0]) : '');
+
+  const pluralizeRu = (count: number, one: string, few: string, many: string): string => {
+    const abs = Math.abs(count) % 100;
+    const last = abs % 10;
+    if (abs > 10 && abs < 20) return many;
+    if (last === 1) return one;
+    if (last >= 2 && last <= 4) return few;
+    return many;
+  };
+
+  const availableReleasesCount = releasedAlbums.length;
+  const artistDebutYear = useMemo(() => {
+    const years = releasedAlbums
+      .map(album => {
+        const parsedYear = Number(extractReleaseDateParts(album.releaseDate)?.year || album.year || 0);
+        return Number.isFinite(parsedYear) && parsedYear > 1900 ? parsedYear : 0;
+      })
+      .filter(y => y > 0);
+    return years.length > 0 ? Math.min(...years) : 0;
+  }, [releasedAlbums]);
+
+  const dailyTop25TracksCount = useMemo(() => {
+    const idSet = new Set(artistTracks.map(tr => tr.id));
+    return (dailyChart || []).slice(0, 25).filter(chartTrack => {
+      if (idSet.has(chartTrack.id)) return true;
+      if ((chartTrack.artist || '').trim().toLowerCase() === cleanArtistName) return true;
+      return Array.isArray(chartTrack.mainArtists) &&
+        chartTrack.mainArtists.some(ma => (ma || '').trim().toLowerCase() === cleanArtistName);
+    }).length;
+  }, [dailyChart, artistTracks, cleanArtistName]);
+
+  const weeklyTop25TracksCount = useMemo(() => {
+    const idSet = new Set(artistTracks.map(tr => tr.id));
+    return (weeklyChart || []).slice(0, 25).filter(chartTrack => {
+      if (idSet.has(chartTrack.id)) return true;
+      if ((chartTrack.artist || '').trim().toLowerCase() === cleanArtistName) return true;
+      return Array.isArray(chartTrack.mainArtists) &&
+        chartTrack.mainArtists.some(ma => (ma || '').trim().toLowerCase() === cleanArtistName);
+    }).length;
+  }, [weeklyChart, artistTracks, cleanArtistName]);
+
+  const featuredEditorialPlaylists = useMemo(() => {
+    if (!editorialPlaylists || editorialPlaylists.length === 0) return [];
+    const idSet = new Set(artistTracks.map(tr => tr.id));
+    return editorialPlaylists.filter(edPl =>
+      edPl.trackIds.some(tid => {
+        if (idSet.has(tid)) return true;
+        const tr = tracks.find(t => t.id === tid);
+        if (!tr) return false;
+        if ((tr.artist || '').trim().toLowerCase() === cleanArtistName) return true;
+        return Array.isArray(tr.mainArtists) &&
+          tr.mainArtists.some(ma => (ma || '').trim().toLowerCase() === cleanArtistName);
+      })
+    );
+  }, [editorialPlaylists, artistTracks, tracks, cleanArtistName]);
+
+  const hasArtistInfoFacts = isVerified || availableReleasesCount > 0 || dailyTop25TracksCount > 0 || weeklyTop25TracksCount > 0 || featuredEditorialPlaylists.length > 0 || isRegistered;
 
   const isFollowing = isArtistFollowed(artistName);
 
@@ -765,6 +825,101 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                   {bio || `Слушайте ${artistName} в Huevify.`}
                 </div>
               </div>
+
+              {/* Automatic Artist Info Card (below biography) */}
+              {hasArtistInfoFacts && (
+                <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-4 sm:p-5 flex flex-col gap-4">
+                  <h4 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                    Информация об исполнителе
+                  </h4>
+
+                  <div className="flex flex-col gap-3.5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                    {isVerified && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 mt-0.5 shadow-sm shadow-blue-500/30">
+                          <Check size={11} strokeWidth={3.5} />
+                        </span>
+                        <span>
+                          Согласно требованиям Huevify, {artistName} прошёл(-ла) проверку своего профиля и имеет особые привилегии подтвержденного(-ой) артиста(-ки).
+                        </span>
+                      </div>
+                    )}
+
+                    {availableReleasesCount > 0 && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 flex items-center justify-center text-zinc-300 shrink-0 mt-0.5">
+                          <Music2 size={17} />
+                        </span>
+                        <span>
+                          {artistDebutYear > 0
+                            ? `${artistName} выпускает музыку с ${artistDebutYear} года, всего есть `
+                            : `У ${artistName} есть `}
+                          {availableReleasesCount} {pluralizeRu(availableReleasesCount, 'релиз', 'релиза', 'релизов')},{' '}
+                          {availableReleasesCount % 10 === 1 && availableReleasesCount % 100 !== 11
+                            ? 'который доступен'
+                            : 'которые доступны'} для прослушивания в Huevify.
+                        </span>
+                      </div>
+                    )}
+
+                    {dailyTop25TracksCount > 0 && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 flex items-center justify-center text-zinc-300 shrink-0 mt-0.5">
+                          <BarChart2 size={17} />
+                        </span>
+                        <span>
+                          На данный момент в Huevify Daily Top 25{' '}
+                          {dailyTop25TracksCount % 10 >= 2 && dailyTop25TracksCount % 10 <= 4 && (dailyTop25TracksCount % 100 < 10 || dailyTop25TracksCount % 100 >= 20)
+                            ? 'находятся'
+                            : 'находится'}{' '}
+                          {dailyTop25TracksCount} {pluralizeRu(dailyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                        </span>
+                      </div>
+                    )}
+
+                    {weeklyTop25TracksCount > 0 && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 flex items-center justify-center text-zinc-300 shrink-0 mt-0.5">
+                          <BarChart2 size={17} />
+                        </span>
+                        <span>
+                          На данный момент в Huevify Weekly Top 25{' '}
+                          {weeklyTop25TracksCount % 10 >= 2 && weeklyTop25TracksCount % 10 <= 4 && (weeklyTop25TracksCount % 100 < 10 || weeklyTop25TracksCount % 100 >= 20)
+                            ? 'находятся'
+                            : 'находится'}{' '}
+                          {weeklyTop25TracksCount} {pluralizeRu(weeklyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                        </span>
+                      </div>
+                    )}
+
+                    {featuredEditorialPlaylists.length > 0 && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 flex items-center justify-center text-zinc-300 shrink-0 mt-0.5">
+                          <ListMusic size={17} />
+                        </span>
+                        <span>
+                          Музыка артиста(-ки) представлена{' '}
+                          {featuredEditorialPlaylists.length === 1
+                            ? 'в редакционном плейлисте Huevify'
+                            : 'в редакционных плейлистах Huevify'}
+                          : {featuredEditorialPlaylists.map(p => p.name).join(', ')}.
+                        </span>
+                      </div>
+                    )}
+
+                    {isRegistered && (
+                      <div className="flex items-start gap-3">
+                        <span className="w-5 h-5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0 mt-0.5">
+                          <Check size={11} strokeWidth={3} />
+                        </span>
+                        <span>
+                          Профиль подтвержден в Huevify For Artists.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>,
           document.body
@@ -775,11 +930,11 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
 
 export const Library = () => {
   const { 
-    view, playlists, tracks, albums, isLiked, toggleLike, playTrack, 
+    view, playlists, editorialPlaylists, tracks, albums, isLiked, toggleLike, playTrack, 
     removeFromPlaylist, goBack, setCreatePlaylistOpen, setPlaylistIdToEdit, setView, 
     toggleAlbumLike, isAlbumLiked, deletePlaylist, openAddToPlaylist, recentlyPlayed, dailyMix,
     goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed,
-    currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, artistAccounts, getTrackCover, getArtistAvatar,
+    currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, weeklyChart, artistAccounts, getTrackCover, getArtistAvatar,
     currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal,
     wrapped2026Summary, loadOrComputeWrapped2026, trackPlaysStatus
   } = useStore();
@@ -815,6 +970,13 @@ export const Library = () => {
         if (dailyMix.length === 0) return '';
         const leadArtist = dailyMix[0].artist;
         return (leadArtist ? getArtistAvatar(leadArtist) : undefined) || getTrackCover(dailyMix[0]);
+      }
+      const edPl = editorialPlaylists.find(p => p.id === pid);
+      if (edPl) {
+        if (edPl.trackIds.length === 0) return '';
+        const first = tracks.find(t => t && t.id === edPl.trackIds[0]);
+        if (!first) return '';
+        return (first.artist ? getArtistAvatar(first.artist) : undefined) || getTrackCover(first);
       }
       const pl = playlists.find(p => p && (p.id === pid || String(p.id) === String(pid)));
       if (pl?.customCover) return pl.customCover;
@@ -1148,6 +1310,55 @@ export const Library = () => {
       );
   }
 
+  // --- WEEKLY CHARTS VIEW ---
+  if (view.type === 'WEEKLY_CHARTS') {
+      return (
+        <div className="h-full overflow-y-auto pb-32 relative w-full page-enter">
+            <div className="p-8 bg-gradient-to-b from-cyan-900 via-teal-950/65 to-background animate-appear">
+                 <div className="absolute top-4 left-4 z-20">
+                    <button 
+                      onClick={goBack} 
+                      className={`w-9 h-9 rounded-full flex items-center justify-center text-white transition active:scale-90 ${
+                        isLiquidGlass
+                          ? 'max-md:bg-white/[0.16] max-md:backdrop-blur-xl max-md:border max-md:border-white/20 max-md:shadow-[0_4px_12px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] md:w-8 md:h-8 md:bg-black/50'
+                          : 'w-8 h-8 bg-black/50'
+                      }`}
+                    >
+                      <ArrowLeft size={20}/>
+                    </button>
+                 </div>
+                 <h1 className="text-3xl md:text-5xl font-bold mt-8 mb-4">Huevify Weekly Top 25</h1>
+                 <p className="text-white/75">{t('weeklyChartDesc')}</p>
+            </div>
+            <div className="px-4 md:px-8 py-4 animate-slide-up">
+               {weeklyChart.length === 0 ? (
+                   <div className="text-center py-16 flex flex-col items-center justify-center gap-3">
+                       <div className="w-12 h-12 rounded-full bg-surface-highlight flex items-center justify-center text-cyan-400">
+                           <Clock size={24} />
+                       </div>
+                       <h3 className="text-lg font-semibold text-white">{t('weeklyChartCyclePendingTitle') || 'Недельный учёт в процессе'}</h3>
+                       <p className="text-sm text-secondary max-w-md">
+                           {t('weeklyChartCyclePendingDesc') || 'Прослушивания за текущую неделю фиксируются. Обновление Huevify Weekly Top 25 происходит каждый четверг в 21:00 UTC+3.'}
+                       </p>
+                   </div>
+               ) : (
+                   <div className="flex flex-col gap-1">
+                       {weeklyChart.map((track, idx) => (
+                           <TrackRow 
+                               key={track.id} 
+                               track={track} 
+                               index={idx} 
+                               queue={weeklyChart} 
+                               showWeeklyPlays={true} 
+                           />
+                       ))}
+                   </div>
+               )}
+            </div>
+        </div>
+      );
+  }
+
   // --- ARTIST DISCOGRAPHY VIEW ---
   if (view.type === 'ARTIST_DISCOGRAPHY') {
       return <ArtistDiscography artistName={(view as any).id} />;
@@ -1172,6 +1383,10 @@ export const Library = () => {
     let isHistory = id === 'history';
     let isDailyMix = id === 'daily_mix';
     let isWrapped2026Playlist = Boolean(id && typeof id === 'string' && id.startsWith('wrapped_2026_'));
+    let activeEditorialPlaylist: EditorialPlaylist | undefined = isPlaylist
+      ? editorialPlaylists.find(p => p.id === id)
+      : undefined;
+    let isEditorialPlaylist = Boolean(activeEditorialPlaylist);
     let isSystem = false;
     let playlistOwnerId: string | undefined;
     let creatorName: string | undefined;
@@ -1199,6 +1414,22 @@ export const Library = () => {
          items = dailyMix;
          if (dailyMix.length > 0) cover = getTrackCover(dailyMix[0]);
          releaseType = t('dailyMixLabel');
+      } else if (activeEditorialPlaylist) {
+         title = activeEditorialPlaylist.name;
+         description = activeEditorialPlaylist.description;
+         isSystem = true;
+         creatorName = 'Huevify';
+         creatorAvatar = HUEVIFY_LOGO_URL;
+         releaseType = 'Редакционный плейлист';
+         expectedTrackCount = activeEditorialPlaylist.trackIds.length;
+         items = activeEditorialPlaylist.trackIds
+           .map((tid: string) => tracks.find(t => t && t.id === tid))
+           .filter(Boolean);
+         isTrackListLoading = expectedTrackCount > 0 && tracks.length === 0;
+         if (items.length > 0) {
+           cover = (items[0].artist ? getArtistAvatar(items[0].artist) : undefined) || getTrackCover(items[0]);
+         }
+         subtitle = `Редакция Huevify • ${items.length} ${t('songs')}`;
       } else {
           let pl: any = undefined;
           if (isLikedSongs) {
@@ -1418,6 +1649,16 @@ export const Library = () => {
                         trackCount={items.length || 50}
                         className="w-full h-full"
                       />
+                  ) : activeEditorialPlaylist ? (
+                      <EditorialPlaylistCover
+                        size="lg"
+                        name={activeEditorialPlaylist.name}
+                        theme={activeEditorialPlaylist.accentTheme}
+                        displayOrder={activeEditorialPlaylist.displayOrder}
+                        artistName={items[0]?.artist}
+                        artistAvatarUrl={(items[0]?.artist ? getArtistAvatar(items[0].artist) : undefined) || (items[0] ? getTrackCover(items[0]) : '')}
+                        className="w-full h-full"
+                      />
                   ) : isHistory ? (
                       <div className="w-full h-full bg-surface-highlight flex items-center justify-center">
                           <ListMusic size={64} className="text-secondary" />
@@ -1549,8 +1790,16 @@ export const Library = () => {
                 
                 {isPlaylist && (
                     <div className="flex items-center gap-2 justify-center md:justify-start mt-1 text-sm font-semibold text-white">
-                        <div className="w-6 h-6 rounded-full bg-zinc-800 overflow-hidden shrink-0">
-                            {creatorAvatar ? <img src={creatorAvatar} className="w-full h-full object-cover" /> : <User size={14} className="text-white m-1" />}
+                        <div className={`w-6 h-6 rounded-full overflow-hidden flex items-center justify-center shrink-0 ${isEditorialPlaylist ? 'bg-huevify border border-white/10 shadow-sm' : 'bg-zinc-800'}`}>
+                            {creatorAvatar ? (
+                              <img
+                                src={creatorAvatar}
+                                alt={creatorName || 'Huevify'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <User size={14} className="text-white m-1" />
+                            )}
                         </div>
                         <span className="font-bold hover:underline cursor-pointer">{creatorName || t('playlist')}</span>
                         {items.length > 0 && (

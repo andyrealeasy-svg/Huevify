@@ -161,6 +161,14 @@ CREATE TABLE IF NOT EXISTS public.daily_chart (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- 7b. Weekly Chart Table
+CREATE TABLE IF NOT EXISTS public.weekly_chart (
+    track_id TEXT PRIMARY KEY,
+    track_data JSONB NOT NULL,
+    weekly_plays BIGINT DEFAULT 0,
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 -- 8. Profile Edit Requests Table
 CREATE TABLE IF NOT EXISTS public.profile_edit_requests (
     id TEXT PRIMARY KEY,
@@ -302,6 +310,7 @@ ALTER TABLE public.playlists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_preferences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.track_plays ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.daily_chart ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.weekly_chart ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profile_edit_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.release_drafts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.track_play_logs ENABLE ROW LEVEL SECURITY;
@@ -335,6 +344,9 @@ BEGIN
 
     DROP POLICY IF EXISTS "Public access daily_chart" ON public.daily_chart;
     CREATE POLICY "Public access daily_chart" ON public.daily_chart FOR ALL USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS "Public access weekly_chart" ON public.weekly_chart;
+    CREATE POLICY "Public access weekly_chart" ON public.weekly_chart FOR ALL USING (true) WITH CHECK (true);
 
     DROP POLICY IF EXISTS "Public access profile_edit_requests" ON public.profile_edit_requests;
     CREATE POLICY "Public access profile_edit_requests" ON public.profile_edit_requests FOR ALL USING (true) WITH CHECK (true);
@@ -598,6 +610,32 @@ AS $$
 $$;
 GRANT EXECUTE ON FUNCTION public.fetch_daily_plays_range(TIMESTAMPTZ, TIMESTAMPTZ) TO anon, authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.fetch_weekly_plays_range(p_from TIMESTAMPTZ, p_to TIMESTAMPTZ)
+RETURNS TABLE (track_id TEXT, total_plays BIGINT)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    WITH ranked_logs AS (
+        SELECT
+            l.track_id,
+            COALESCE(l.user_id, 'anonymous') AS uid,
+            ((l.created_at AT TIME ZONE 'UTC') - INTERVAL '18 hours')::DATE AS chart_day,
+            COALESCE(l.plays, 1) AS plays,
+            ROW_NUMBER() OVER (
+                PARTITION BY l.track_id, COALESCE(l.user_id, 'anonymous'), ((l.created_at AT TIME ZONE 'UTC') - INTERVAL '18 hours')::DATE
+                ORDER BY l.created_at ASC
+            ) AS rn
+        FROM public.track_play_logs l
+        WHERE l.created_at >= p_from AND l.created_at < p_to
+    )
+    SELECT track_id, COALESCE(SUM(plays), 0)::BIGINT AS total_plays
+    FROM ranked_logs
+    WHERE rn <= 20
+    GROUP BY track_id;
+$$;
+GRANT EXECUTE ON FUNCTION public.fetch_weekly_plays_range(TIMESTAMPTZ, TIMESTAMPTZ) TO anon, authenticated, service_role;
+
 -- Enable Realtime publication ONLY for ArtistHub / Moderation tables (avoid broadcasting global plays/playlists/logs to all clients)
 DO $$
 DECLARE
@@ -609,6 +647,7 @@ BEGIN
         'track_plays',
         'track_play_logs',
         'daily_chart',
+        'weekly_chart',
         'catalog_change_log'
     ]
     LOOP
@@ -725,3 +764,81 @@ AS $$
     GROUP BY r.sound_status;
 $$;
 GRANT EXECUTE ON FUNCTION public.fetch_wrapped_2026_cohort_stats() TO anon, authenticated, service_role;
+
+-- ==============================================================================
+-- 11. HUEVIFY EDITORIAL PLAYLISTS & ARTIST SUBMISSIONS
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.editorial_playlists (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    max_tracks INT NOT NULL DEFAULT 15,
+    track_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    accent_theme TEXT NOT NULL DEFAULT 'top_hits',
+    display_order INT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+INSERT INTO public.editorial_playlists (id, slug, name, description, max_tracks, track_ids, accent_theme, display_order)
+VALUES
+    ('editorial_todays_top_hits', 'todays-top-hits', 'Today''s Top Hits', 'Главные треки прямо сейчас', 15, '[]'::jsonb, 'top_hits', 1),
+    ('editorial_the_fresh', 'the-fresh', 'The Fresh', 'Новые релизы и свежие имена', 10, '[]'::jsonb, 'fresh', 2),
+    ('editorial_rap_hits', 'rap-hits', 'Rap Hits', 'Главные рэп и хип-хоп треки', 15, '[]'::jsonb, 'rap', 3),
+    ('editorial_pop_hits', 'pop-hits', 'Pop Hits', 'Лучшие поп-хиты Huevify', 15, '[]'::jsonb, 'pop', 4),
+    ('editorial_late_night_vibes', 'late-night-vibes', 'Late Night Vibes', 'Вечерний плейлист для поздних поездок', 15, '[]'::jsonb, 'late_night', 5)
+ON CONFLICT (id) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS public.editorial_playlist_submissions (
+    id TEXT PRIMARY KEY,
+    playlist_id TEXT NOT NULL REFERENCES public.editorial_playlists(id) ON DELETE CASCADE,
+    artist_id TEXT NOT NULL,
+    artist_name TEXT NOT NULL,
+    release_id TEXT NOT NULL,
+    release_title TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    track_title TEXT NOT NULL,
+    track_hueq TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    artist_seen_decision BOOLEAN NOT NULL DEFAULT FALSE,
+    rejection_reason TEXT,
+    submitted_at TIMESTAMPTZ DEFAULT NOW(),
+    reviewed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_editorial_sub_playlist_status ON public.editorial_playlist_submissions (playlist_id, status);
+CREATE INDEX IF NOT EXISTS idx_editorial_sub_artist ON public.editorial_playlist_submissions (artist_id, submitted_at DESC);
+
+ALTER TABLE public.editorial_playlists ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.editorial_playlist_submissions ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS "Public access editorial_playlists" ON public.editorial_playlists;
+    CREATE POLICY "Public access editorial_playlists" ON public.editorial_playlists FOR ALL USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS "Public access editorial_playlist_submissions" ON public.editorial_playlist_submissions;
+    CREATE POLICY "Public access editorial_playlist_submissions" ON public.editorial_playlist_submissions FOR ALL USING (true) WITH CHECK (true);
+END $$;
+
+DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'editorial_playlists',
+        'editorial_playlist_submissions'
+    ]
+    LOOP
+        BEGIN
+            EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+        EXCEPTION WHEN duplicate_object THEN
+            NULL;
+        WHEN undefined_object THEN
+            NULL;
+        END;
+    END LOOP;
+END $$;

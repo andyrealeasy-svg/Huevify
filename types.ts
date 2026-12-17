@@ -34,7 +34,8 @@ export interface Track {
   mainArtists?: string[]; // Array of additional main artists
   isUnreleased?: boolean; // For tracks in expected releases that are not yet released
   dailyPlays?: number; // Optional daily plays count
-  previousRank?: number; // Position in previous daily chart cycle
+  weeklyPlays?: number; // Optional weekly plays count
+  previousRank?: number; // Position in previous chart cycle
   rankChange?: ChartRankChange; // Position movement indicator
   lyrics?: string;
   syncedLyrics?: LyricsLine[];
@@ -44,9 +45,12 @@ export type ChartRankChange = 'UP' | 'DOWN' | 'SAME' | 'NEW';
 
 export interface DailyChartTrack extends Track {
   dailyPlays: number;
+  weeklyPlays?: number;
   previousRank?: number;
   rankChange?: ChartRankChange;
 }
+
+export type WeeklyChartTrack = DailyChartTrack;
 
 export interface Playlist {
   id: string;
@@ -116,6 +120,7 @@ export type ViewState =
   | { type: 'ARTIST'; id: string }
   | { type: 'ARTIST_DISCOGRAPHY'; id: string }
   | { type: 'CHARTS' }
+  | { type: 'WEEKLY_CHARTS' }
   | { type: 'GENRE'; id: string }
   | { type: 'WRAPPED_2026' };
 
@@ -573,4 +578,38 @@ export interface UserStreamRecord {
   userId?: string;
   deviceId?: string;
   timestamp: number;
+}
+
+export type EditorialPlaylistTheme = 'top_hits' | 'fresh' | 'rap' | 'pop' | 'late_night';
+
+export interface EditorialPlaylist {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  maxTracks: number;
+  trackIds: string[];
+  accentTheme: EditorialPlaylistTheme;
+  displayOrder: number;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+export type EditorialSubmissionStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface EditorialPlaylistSubmission {
+  id: string;
+  playlistId: string;
+  artistId: string;
+  artistName: string;
+  releaseId: string;
+  releaseTitle: string;
+  trackId: string;
+  trackTitle: string;
+  trackHueq?: string;
+  status: EditorialSubmissionStatus;
+  artistSeenDecision: boolean;
+  rejectionReason?: string;
+  submittedAt: string;
+  reviewedAt?: string;
 }

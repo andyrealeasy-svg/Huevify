@@ -63,32 +63,26 @@ function float32ToInt16(buffer: Float32Array): Int16Array {
   return out;
 }
 
-export async function compressAudioUrlToMp3(
-  url: string,
+export async function compressAudioArrayBufferToMp3(
+  arrayBuffer: ArrayBuffer,
   options: {
+    nameOrUrl?: string;
+    contentType?: string | null;
     targetKbps: number;
     minSavingsPercent?: number;
     onProgress?: (stage: 'downloading' | 'decoding' | 'encoding', percent: number) => void;
     signal?: AbortSignal;
   }
 ): Promise<AudioCompressionOutcome> {
-  const { targetKbps, minSavingsPercent = 3, onProgress, signal } = options;
+  const { nameOrUrl = '', contentType = null, targetKbps, minSavingsPercent = 3, onProgress, signal } = options;
 
-  onProgress?.('downloading', 5);
-  const response = await fetch(url, { signal });
-  if (!response.ok) {
-    throw new Error(`Не удалось скачать аудио (HTTP ${response.status})`);
-  }
-
-  const contentType = response.headers.get('content-type');
-  const arrayBuffer = await response.arrayBuffer();
   const oldSizeBytes = arrayBuffer.byteLength;
   if (oldSizeBytes === 0) {
-    throw new Error('Скачанный аудиофайл пуст (0 байт)');
+    throw new Error('Аудиофайл пуст (0 байт)');
   }
 
   const headBytes = new Uint8Array(arrayBuffer, 0, Math.min(16, oldSizeBytes));
-  const sourceFormat = detectAudioFormat(url, contentType, headBytes);
+  const sourceFormat = detectAudioFormat(nameOrUrl, contentType, headBytes);
 
   if (signal?.aborted) {
     throw new DOMException('Aborted', 'AbortError');
@@ -200,4 +194,64 @@ export async function compressAudioUrlToMp3(
     savedBytes,
     savedPercent,
   };
+}
+
+export async function compressAudioUrlToMp3(
+  url: string,
+  options: {
+    targetKbps: number;
+    minSavingsPercent?: number;
+    onProgress?: (stage: 'downloading' | 'decoding' | 'encoding', percent: number) => void;
+    signal?: AbortSignal;
+  }
+): Promise<AudioCompressionOutcome> {
+  const { targetKbps, minSavingsPercent = 3, onProgress, signal } = options;
+
+  onProgress?.('downloading', 5);
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    throw new Error(`Не удалось скачать аудио (HTTP ${response.status})`);
+  }
+
+  const contentType = response.headers.get('content-type');
+  const arrayBuffer = await response.arrayBuffer();
+  if (arrayBuffer.byteLength === 0) {
+    throw new Error('Скачанный аудиофайл пуст (0 байт)');
+  }
+
+  return compressAudioArrayBufferToMp3(arrayBuffer, {
+    nameOrUrl: url,
+    contentType,
+    targetKbps,
+    minSavingsPercent,
+    onProgress,
+    signal,
+  });
+}
+
+export async function compressAudioFileToMp3(
+  file: File,
+  options: {
+    targetKbps?: number;
+    minSavingsPercent?: number;
+    onProgress?: (stage: 'downloading' | 'decoding' | 'encoding', percent: number) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<AudioCompressionOutcome> {
+  const { targetKbps = 160, minSavingsPercent = 3, onProgress, signal } = options;
+
+  onProgress?.('downloading', 5);
+  const arrayBuffer = await file.arrayBuffer();
+  if (arrayBuffer.byteLength === 0) {
+    throw new Error('Выбранный аудиофайл пуст (0 байт)');
+  }
+
+  return compressAudioArrayBufferToMp3(arrayBuffer, {
+    nameOrUrl: file.name,
+    contentType: file.type || null,
+    targetKbps,
+    minSavingsPercent,
+    onProgress,
+    signal,
+  });
 }

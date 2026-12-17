@@ -62,6 +62,7 @@ interface TrackRowProps {
   contextPlaylistId?: string;
   customCover?: string;
   showDailyPlays?: boolean;
+  showWeeklyPlays?: boolean;
   personalPlaysCount?: number;
   disabled?: boolean;
   hideMetadata?: boolean;
@@ -77,6 +78,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   contextPlaylistId,
   customCover,
   showDailyPlays = false,
+  showWeeklyPlays = false,
   personalPlaysCount,
   disabled = false,
   hideMetadata = false,
@@ -210,13 +212,18 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const unresolvedLabel = trackPlaysStatus === 'error' ? '—' : '...';
 
+  const showChartStats = showDailyPlays || showWeeklyPlays;
+  const chartPeriodPlays = showWeeklyPlays
+    ? (track.weeklyPlays ?? track.dailyPlays)
+    : track.dailyPlays;
+
   // Play count string
   const playsCountDisplay =
     personalPlaysCount !== undefined
       ? formatPersonalPlaysRu(personalPlaysCount)
-      : showDailyPlays
-      ? (track.dailyPlays !== undefined
-          ? `+${track.dailyPlays.toLocaleString()} ${t('perDay', 'за день')}`
+      : showChartStats
+      ? (chartPeriodPlays !== undefined
+          ? `+${chartPeriodPlays.toLocaleString()} ${showWeeklyPlays ? t('perWeek', 'за неделю') : t('perDay', 'за день')}`
           : hasResolvedPlays
             ? formatPlays(track.plays)
             : unresolvedLabel)
@@ -224,7 +231,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         ? formatPlays(track.plays)
         : unresolvedLabel;
 
-  const rankChange = showDailyPlays && index !== undefined ? getChartRankChange(track, index) : null;
+  const rankChange = showChartStats && index !== undefined ? getChartRankChange(track, index) : null;
 
   return (
     <div
@@ -265,7 +272,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               <span className="text-secondary text-sm font-mono font-medium">
                 {index !== undefined ? index + 1 : ''}
               </span>
-              {showDailyPlays && (
+              {showChartStats && (
                 <div className="flex items-center justify-center mt-1">
                   {rankChange === 'UP' && (
                     <span title="Поднялся в чарте" className="text-emerald-400 flex items-center justify-center" aria-label="Поднялся">
@@ -383,9 +390,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 <span className={`md:hidden shrink-0 ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary/60'}`}>
                   • {personalPlaysCount !== undefined
                     ? `${personalPlaysCount} просл.`
-                    : showDailyPlays
-                    ? (track.dailyPlays !== undefined
-                        ? `+${track.dailyPlays.toLocaleString()}`
+                    : showChartStats
+                    ? (chartPeriodPlays !== undefined
+                        ? `+${chartPeriodPlays.toLocaleString()}`
                         : hasResolvedPlays
                           ? formatPlays(track.plays)
                           : unresolvedLabel)
@@ -403,7 +410,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       <div className={`hidden md:block text-sm truncate tabular-nums ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary font-normal'}`}>
         {isRowDisabled
           ? '—'
-          : personalPlaysCount === undefined && !showDailyPlays && !hasResolvedPlays && trackPlaysStatus === 'loading'
+          : personalPlaysCount === undefined && !showChartStats && !hasResolvedPlays && trackPlaysStatus === 'loading'
             ? <span className="inline-block w-10 h-3.5 rounded bg-white/10 animate-pulse align-middle" aria-label="Загрузка прослушиваний" />
             : playsCountDisplay}
       </div>

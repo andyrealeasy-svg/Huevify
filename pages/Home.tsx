@@ -11,6 +11,8 @@ import { getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs } from '../utils/
 import { SkeletonBlock, SkeletonFeatureCards, SkeletonMediaCards, SkeletonTrackRows } from '../components/Skeleton.tsx';
 import { WrappedPromoBanner } from '../components/WrappedPromoBanner.tsx';
 import { DailyMixCover } from '../components/DailyMixCover.tsx';
+import { EditorialPlaylistCover } from '../components/EditorialPlaylistCover.tsx';
+import { EditorialPlaylist } from '../types.ts';
 
 const formatDuration = (seconds: number) => {
     const min = Math.floor(seconds / 60);
@@ -19,7 +21,7 @@ const formatDuration = (seconds: number) => {
 };
 
 export const Home = () => {
-  const { albums, setView, tracks, playlists, playTrack, recommendations, dailyMix, recentlyPlayed, recentContexts, currentUser, setProfileModalOpen, appSettings, dailyChart, goToArtist, likedPlaylistId, getTrackCover, getAlbumCover, getArtistAvatar, getArtistStats, existingArtists, artistAccounts, currentTrack, isPlaying, t } = useStore();
+  const { albums, setView, tracks, playlists, editorialPlaylists, playTrack, recommendations, dailyMix, recentlyPlayed, recentContexts, currentUser, setProfileModalOpen, appSettings, dailyChart, weeklyChart, goToArtist, likedPlaylistId, getTrackCover, getAlbumCover, getArtistAvatar, getArtistStats, existingArtists, artistAccounts, currentTrack, isPlaying, t } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const HOME_14D_CACHE_KEY = 'huevify_home_plays_14d_v1';
@@ -87,7 +89,8 @@ export const Home = () => {
     };
   }, []);
 
-  const previewCharts = dailyChart.slice(0, 5);
+  const previewCharts = dailyChart.slice(0, 3);
+  const previewWeeklyCharts = weeklyChart.slice(0, 3);
   
   const latestReleases = useMemo(() => {
     return [...albums]
@@ -228,6 +231,8 @@ export const Home = () => {
       subtitle: string;
       cover: string;
       playableTracks: typeof tracks;
+      editorialPlaylist?: EditorialPlaylist;
+      editorialLeadArtist?: string;
     }> = [];
 
     for (const ctx of recentContexts) {
@@ -248,6 +253,26 @@ export const Home = () => {
           playableTracks: albTracks
         });
       } else {
+        const edPl = editorialPlaylists.find(p => p.id === ctx.id);
+        if (edPl) {
+          const edTracks = (edPl.trackIds || [])
+            .map(tid => tracks.find(tr => tr.id === tid))
+            .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+          const leadTrack = edTracks[0] || (edPl.trackIds[0] ? tracks.find(tr => tr.id === edPl.trackIds[0]) : undefined);
+          const leadCover = (leadTrack?.artist ? getArtistAvatar(leadTrack.artist) : undefined) || (leadTrack ? getTrackCover(leadTrack) : '');
+          items.push({
+            key: `PLAYLIST:${edPl.id}`,
+            type: 'PLAYLIST',
+            id: edPl.id,
+            title: edPl.name,
+            subtitle: 'Редакция Huevify',
+            cover: leadCover,
+            playableTracks: edTracks,
+            editorialPlaylist: edPl,
+            editorialLeadArtist: leadTrack?.artist,
+          });
+          continue;
+        }
         const pl = playlists.find(p => p.id === ctx.id);
         if (!pl || pl.id === 'liked' || pl.id.startsWith('liked_')) continue;
         const plTracks = (pl.tracks || [])
@@ -268,7 +293,7 @@ export const Home = () => {
     }
 
     return items;
-  }, [recentContexts, albums, playlists, tracks, getAlbumCover, getTrackCover, t]);
+  }, [recentContexts, albums, playlists, editorialPlaylists, tracks, getAlbumCover, getTrackCover, getArtistAvatar, t]);
 
   const formatArtistMonthlyPlays = (plays: number, status?: 'loading' | 'ready' | 'error'): string => {
     const isEn = appSettings?.language === 'English';
@@ -430,7 +455,17 @@ export const Home = () => {
             }`}
           >
             <div className="w-14 h-14 md:w-20 md:h-20 bg-surface-highlight flex items-center justify-center shrink-0 overflow-hidden">
-              {item.cover ? (
+              {item.editorialPlaylist ? (
+                <EditorialPlaylistCover
+                  size="sm"
+                  name={item.editorialPlaylist.name}
+                  theme={item.editorialPlaylist.accentTheme}
+                  displayOrder={item.editorialPlaylist.displayOrder}
+                  artistName={item.editorialLeadArtist}
+                  artistAvatarUrl={item.cover}
+                  className="w-full h-full"
+                />
+              ) : item.cover ? (
                 <img src={item.cover} alt={item.title} className="w-full h-full object-cover" />
               ) : (
                 <ListMusic size={24} className="text-secondary md:w-8 md:h-8" />
@@ -520,6 +555,72 @@ export const Home = () => {
         </div>
       )}
 
+      {/* Плейлисты Huevify (Editorial Playlists) */}
+      {isLoading ? (
+        <div className="mb-8">
+          <SkeletonBlock className="mb-4 h-7 w-52" />
+          <SkeletonMediaCards count={5} />
+        </div>
+      ) : editorialPlaylists.length > 0 && (
+        <div className="mb-8 animate-appear">
+          <h3 className="text-xl md:text-2xl font-bold mb-4">Плейлисты Huevify</h3>
+          <div className="flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-3 lg:grid-cols-5 md:pb-0 snap-x no-scrollbar">
+            {editorialPlaylists.map(edPl => {
+              const plTracks = (edPl.trackIds || [])
+                .map(tid => tracks.find(tr => tr.id === tid))
+                .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+              const leadTrack = plTracks[0] || (edPl.trackIds[0] ? tracks.find(tr => tr.id === edPl.trackIds[0]) : undefined);
+              const leadArtistName = leadTrack?.artist || '';
+              const leadAvatarUrl = (leadArtistName ? getArtistAvatar(leadArtistName) : undefined) || (leadTrack ? getTrackCover(leadTrack) : '');
+
+              return (
+                <div
+                  key={edPl.id}
+                  onClick={() => setView({ type: 'PLAYLIST', id: edPl.id })}
+                  className={`w-[155px] md:w-auto p-3 md:p-4 cursor-pointer group snap-start flex flex-col flex-shrink-0 hover-scale transition-all ${
+                    isLiquidGlass
+                      ? 'max-md:bg-white/[0.06] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-2xl max-md:shadow-[0_8px_20px_-4px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] md:bg-surface md:hover:bg-surface-highlight md:rounded-lg'
+                      : 'bg-surface hover:bg-surface-highlight rounded-lg'
+                  }`}
+                >
+                  <div className="relative mb-3 md:mb-4 w-full aspect-square rounded-md overflow-hidden shadow-lg bg-[#070709]">
+                    <EditorialPlaylistCover
+                      size="md"
+                      name={edPl.name}
+                      theme={edPl.accentTheme}
+                      displayOrder={edPl.displayOrder}
+                      artistName={leadArtistName}
+                      artistAvatarUrl={leadAvatarUrl}
+                      className="w-full h-full"
+                    />
+                    {plTracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playTrack(plTracks[0], plTracks, undefined, edPl.id);
+                        }}
+                        aria-label={`Слушать ${edPl.name}`}
+                        className="absolute bottom-2 right-2 z-20 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
+                      >
+                        <Play fill="black" size={20} className="text-black ml-1" />
+                      </button>
+                    )}
+                  </div>
+                  <h4 className="font-bold text-[13px] md:text-sm leading-snug line-clamp-2 text-white group-hover:text-primary transition-colors">
+                    {edPl.name}
+                  </h4>
+                  <p className="text-xs text-secondary truncate mt-0.5 tabular-nums">
+                    {edPl.description}
+                    {plTracks.length > 0 ? ` · ${plTracks.length}` : ''}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="flex items-end justify-between mb-4 animate-appear">
           <h3 className="text-xl md:text-2xl font-bold">{t('dailyTop')}</h3>
           <button 
@@ -532,7 +633,7 @@ export const Home = () => {
       
       <div className="flex flex-col gap-1 mb-8 animate-slide-up">
         {isLoading ? (
-          <SkeletonTrackRows count={5} />
+          <SkeletonTrackRows count={3} />
         ) : previewCharts.length === 0 ? (
             <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
                 <Clock size={16} className="text-primary" />
@@ -546,6 +647,37 @@ export const Home = () => {
                     index={idx} 
                     queue={previewCharts} 
                     showDailyPlays={true} 
+                />
+            ))
+        )}
+      </div>
+
+      <div className="flex items-end justify-between mb-4 animate-appear">
+          <h3 className="text-xl md:text-2xl font-bold">{t('weeklyTop')}</h3>
+          <button 
+            onClick={() => setView({ type: 'WEEKLY_CHARTS' })}
+            className="text-xs font-bold text-secondary hover:text-white uppercase tracking-wider mb-1"
+          >
+            {t('showAll')}
+          </button>
+      </div>
+      
+      <div className="flex flex-col gap-1 mb-8 animate-slide-up">
+        {isLoading ? (
+          <SkeletonTrackRows count={3} />
+        ) : previewWeeklyCharts.length === 0 ? (
+            <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
+                <Clock size={16} className="text-cyan-400" />
+                <span>{t('weeklyChartCyclePendingDesc') || 'Недельный учёт в процессе. Обновление чарта каждый четверг в 21:00 UTC+3.'}</span>
+            </div>
+        ) : (
+            previewWeeklyCharts.map((track, idx) => (
+                <TrackRow 
+                    key={track.id} 
+                    track={track} 
+                    index={idx} 
+                    queue={previewWeeklyCharts} 
+                    showWeeklyPlays={true} 
                 />
             ))
         )}
