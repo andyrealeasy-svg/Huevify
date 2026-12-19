@@ -109,6 +109,7 @@ export interface AppSettings {
   crossfadeEnabled?: boolean; // toggle for crossfade
   albumCoverIndexes: Record<string, number>; // Stores user preference for album covers
   liquidGlassNav?: boolean; // iOS Liquid Glass bottom navigation style
+  newYearThemeEnabled?: boolean; // New Year 2027 visual theme & decorations
 }
 
 export type ViewState = 
@@ -613,3 +614,14 @@ export interface EditorialPlaylistSubmission {
   submittedAt: string;
   reviewedAt?: string;
 }
+
+export interface FirstTrack2027Record {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  cover: string;
+  playedAt: string; // ISO string when first track of 2027 was played
+  opened?: boolean; // Whether user has unwrapped the gift reveal at least once
+}
+

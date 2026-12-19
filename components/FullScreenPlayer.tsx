@@ -10,6 +10,8 @@ import { PlayMode, Track } from '../types.ts';
 import { extractColorFromImage, getCachedColor, getHashPalette, ExtractedColors } from '../utils/colorExtractor.ts';
 import { TrackMenuModal } from './TrackMenuModal.tsx';
 import { SmartImage } from './SmartImage.tsx';
+import { SnowfallOverlay } from './SnowfallOverlay.tsx';
+import { useSmoothPlaybackProgress } from '../hooks/useSmoothPlaybackProgress.ts';
 
 const formatTime = (seconds: number) => {
     if (!seconds) return "0:00";
@@ -21,7 +23,7 @@ const formatTime = (seconds: number) => {
 export const FullScreenPlayer = () => {
   const { 
     isMobilePlayerOpen, setMobilePlayerOpen, currentTrack, isPlaying, 
-    togglePlay, nextTrack, prevTrack, progress, duration, seek,
+    togglePlay, nextTrack, prevTrack, progress, duration, seek, getPlaybackSnapshot,
     playMode, toggleRepeat, isLiked, toggleLike, openAddToPlaylist,
     isShuffle, toggleShuffle, volume, setVolume, goToArtist, getTrackCover,
     albums, playlists, removeFromPlaylist, playNext, setView, view,
@@ -29,9 +31,28 @@ export const FullScreenPlayer = () => {
   } = useStore();
 
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
+  const isNewYearEnabled = appSettings?.newYearThemeEnabled !== false;
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [menuView, setMenuView] = useState<'main' | 'artists' | 'remove_playlist'>('main');
+  const [isSeeking, setIsSeeking] = useState(false);
+
+  const {
+    fillScaleRef,
+    fillMaskRef,
+    fillCounterRef,
+    thumbTrackRef,
+    setSeeking,
+    notifySeekTarget,
+  } = useSmoothPlaybackProgress({
+    getPlaybackSnapshot,
+    isPlaying,
+    trackId: currentTrack?.id,
+    fallbackProgress: progress,
+    duration,
+    active: isMobilePlayerOpen && Boolean(currentTrack),
+    variantKey: isNewYearEnabled,
+  });
 
   const cover = currentTrack ? getTrackCover(currentTrack) : '';
   const prevVolumeRef = React.useRef(volume > 0 ? volume : 1);
@@ -143,11 +164,11 @@ export const FullScreenPlayer = () => {
       }
     };
 
-    if (track.mainArtists && track.mainArtists.length > 0) {
-      track.mainArtists.forEach(add);
-    }
     if (track.artist) {
       add(track.artist);
+    }
+    if (track.mainArtists && track.mainArtists.length > 0) {
+      track.mainArtists.forEach(add);
     }
     return result.length > 0 ? result : (track.artist ? [track.artist] : []);
   };
@@ -263,6 +284,9 @@ export const FullScreenPlayer = () => {
         }}
       />
 
+      {/* Gentle falling snow on the fullscreen player background */}
+      {isMobilePlayerOpen && isNewYearEnabled && <SnowfallOverlay mode="fullscreen" />}
+
       <div className="relative z-10 flex flex-col min-h-[calc(100vh-48px)] justify-between max-w-md mx-auto w-full">
         {/* Header */}
         <div className="flex justify-between items-center mb-4">
@@ -354,25 +378,137 @@ export const FullScreenPlayer = () => {
 
         {/* Progress */}
         <div className="mb-4">
-          <div className="w-full h-1 bg-white/20 rounded-full mb-2 relative group">
-             <input
-                type="range"
-                min={0}
-                max={duration || 100}
-                value={progress}
-                onChange={(e) => seek(Number(e.target.value))}
-                className="absolute w-full h-full opacity-0 cursor-pointer z-10"
-              />
-              <div 
-                className="h-full bg-white rounded-full"
-                style={{ width: `${(progress / (duration || 1)) * 100}%` }}
-              />
-              <div 
-                  className="absolute h-3 w-3 bg-white rounded-full top-1/2 -translate-y-1/2 shadow-md"
-                  style={{ left: `${(progress / (duration || 1)) * 100}%` }}
-              />
+          <div className={`w-full rounded-full relative group ${
+            isNewYearEnabled ? 'h-2 bg-white/20 border border-white/10 mb-2.5' : 'h-1 bg-white/20 mb-2'
+          }`}>
+            <input
+              type="range"
+              min={0}
+              max={duration || 100}
+              step={0.01}
+              value={progress}
+              onPointerDown={() => {
+                setIsSeeking(true);
+                setSeeking(true);
+              }}
+              onPointerUp={() => {
+                setIsSeeking(false);
+                setSeeking(false);
+              }}
+              onPointerCancel={() => {
+                setIsSeeking(false);
+                setSeeking(false);
+              }}
+              onTouchStart={() => {
+                setIsSeeking(true);
+                setSeeking(true);
+              }}
+              onTouchEnd={() => {
+                setIsSeeking(false);
+                setSeeking(false);
+              }}
+              onChange={(e) => {
+                const nextTime = Number(e.target.value);
+                notifySeekTarget(nextTime);
+                seek(nextTime);
+              }}
+              className={`absolute left-0 w-full opacity-0 cursor-pointer z-20 ${
+                isNewYearEnabled ? '-top-3 -bottom-3' : '-top-2 -bottom-2'
+              }`}
+            />
+            {isNewYearEnabled ? (
+              <>
+                <div className="relative h-full w-full rounded-full overflow-hidden">
+                  <div
+                    ref={fillMaskRef}
+                    className="h-full w-full overflow-hidden rounded-r-full will-change-transform"
+                  >
+                    <div
+                      ref={fillCounterRef}
+                      className="h-full w-full will-change-transform"
+                      style={{
+                        backgroundImage:
+                          'repeating-linear-gradient(135deg, #dc2626 0px, #dc2626 6px, #ffffff 6px, #ffffff 12px)',
+                      }}
+                    />
+                  </div>
+                </div>
+                {/* Red-and-white striped candy cane thumb driven by GPU translate3d */}
+                <div
+                  ref={thumbTrackRef}
+                  className="pointer-events-none absolute inset-0 z-10 will-change-transform"
+                >
+                  <div
+                    className={`absolute left-0 top-1/2 -translate-x-1/2 -translate-y-[58%] w-7 h-8 transition-transform duration-150 ease-out ${
+                      isSeeking ? 'scale-125 -rotate-6' : 'scale-100 rotate-0'
+                    }`}
+                  >
+                    <svg viewBox="0 0 28 36" className="w-full h-full overflow-visible" aria-hidden="true">
+                      <defs>
+                        <pattern
+                          id="fsp-thumb-cane-stripes"
+                          width="8"
+                          height="8"
+                          patternUnits="userSpaceOnUse"
+                          patternTransform="rotate(38)"
+                        >
+                          <rect width="8" height="8" fill="#ffffff" />
+                          <rect x="0" y="0" width="4" height="8" fill="#dc2626" />
+                        </pattern>
+                      </defs>
+                      <g transform="rotate(-10 14 20)">
+                        {/* Crisp crimson contour for readability over any cover */}
+                        <path
+                          d="M11,32 L11,13 C11,6.5 21,6.5 21,12.5 L21,15"
+                          fill="none"
+                          stroke="#7f1d1d"
+                          strokeWidth="7.4"
+                          strokeLinecap="round"
+                        />
+                        {/* Red-and-white striped candy cane body */}
+                        <path
+                          d="M11,32 L11,13 C11,6.5 21,6.5 21,12.5 L21,15"
+                          fill="none"
+                          stroke="url(#fsp-thumb-cane-stripes)"
+                          strokeWidth="5.4"
+                          strokeLinecap="round"
+                        />
+                        {/* Glossy candy shine highlight */}
+                        <path
+                          d="M9.6,29 L9.6,13 C9.6,8.5 16.5,7.6 19.2,10.5"
+                          fill="none"
+                          stroke="#ffffff"
+                          strokeWidth="1.15"
+                          strokeLinecap="round"
+                          opacity="0.7"
+                        />
+                      </g>
+                    </svg>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="h-full w-full rounded-full overflow-hidden">
+                  <div
+                    ref={fillScaleRef}
+                    className="h-full w-full bg-white rounded-full will-change-transform"
+                  />
+                </div>
+                <div
+                  ref={thumbTrackRef}
+                  className="pointer-events-none absolute inset-0 z-10 will-change-transform"
+                >
+                  <div
+                    className={`absolute left-0 h-3 w-3 bg-white rounded-full top-1/2 -translate-x-1/2 -translate-y-1/2 shadow-md transition-transform duration-150 ${
+                      isSeeking ? 'scale-125' : 'scale-100'
+                    }`}
+                  />
+                </div>
+              </>
+            )}
           </div>
-          <div className="flex justify-between text-xs text-white/70 font-medium">
+          <div className="flex justify-between text-xs text-white/70 font-medium tabular-nums">
             <span>{formatTime(progress)}</span>
             <span>{formatTime(duration)}</span>
           </div>
@@ -394,7 +530,7 @@ export const FullScreenPlayer = () => {
           
           <button 
             onClick={togglePlay} 
-            className={`w-16 h-16 rounded-full flex items-center justify-center transition active:scale-90 ${
+            className={`relative w-16 h-16 rounded-full flex items-center justify-center overflow-visible transition active:scale-90 ${
               isLiquidGlass
                 ? 'bg-white/90 text-black shadow-[0_10px_28px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.8)] border border-white/50 backdrop-blur-md'
                 : 'bg-white text-black shadow-lg hover:scale-105 active:scale-95'
@@ -402,6 +538,55 @@ export const FullScreenPlayer = () => {
             aria-label={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? <Pause size={30} fill="currentColor" /> : <Play size={30} fill="currentColor" className="ml-1" />}
+
+            {isNewYearEnabled && (
+              <>
+                {/* Snow cap anchored inside the button, hugging the top curve of the 64x64 circle */}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 64 64"
+                  className="pointer-events-none absolute -inset-[1px] w-[calc(100%+2px)] h-[calc(100%+2px)] overflow-visible z-10"
+                >
+                  <path
+                    d="M6.5,16 C8.5,7 19,-3 32.5,-3 C42,-3 49.5,2 53.5,9.5 C50,12 46.5,10 42.5,10 C38.5,10 36,12 31.5,10.5 C27,9 23.5,12.5 19,11.5 C14.5,10.5 11.5,15.5 6.5,16 Z"
+                    fill="#cde2f8"
+                  />
+                  <path
+                    d="M8.5,14 C10.5,6 20,-1.8 32.5,-1.8 C41.5,-1.8 48.5,2.6 52,8.8 C48.8,10.6 46,8.8 42.2,8.8 C38.2,8.8 35.8,10.5 31.5,9.2 C27.2,7.8 23.5,10.8 19.2,10 C15,9.2 12,13.2 8.5,14 Z"
+                    fill="#ffffff"
+                  />
+                </svg>
+
+                {/* Holly & pine sprig with red berries anchored inside the button at top-right */}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 36 36"
+                  className="pointer-events-none absolute -top-2.5 -right-3 w-9 h-9 z-20"
+                >
+                  <path d="M18,19 L30,11 M20,21 L32,19 M16,17 L21,5" stroke="#166534" strokeWidth="2.4" strokeLinecap="round" />
+                  <path d="M18,19 L27,13 M20,20.5 L29,19 M16.5,16.5 L20,8" stroke="#22c55e" strokeWidth="1.2" strokeLinecap="round" opacity="0.85" />
+                  <path d="M17,18 C11,16 7,11 8,7 C12,8 17,11 18,17 Z" fill="#15803d" stroke="#052e16" strokeWidth="0.8" />
+                  <path d="M19,19 C23,24 23,30 19,33 C16,29 15,24 18,19 Z" fill="#16a34a" stroke="#052e16" strokeWidth="0.8" />
+                  <path d="M12,11 L16.5,16" stroke="#86efac" strokeWidth="0.8" strokeLinecap="round" opacity="0.7" />
+                  <circle cx="17.5" cy="17.5" r="3.4" fill="#dc2626" stroke="#7f1d1d" strokeWidth="0.7" />
+                  <circle cx="22.3" cy="19.5" r="3.1" fill="#ef4444" stroke="#7f1d1d" strokeWidth="0.7" />
+                  <circle cx="19.2" cy="13.8" r="2.9" fill="#b91c1c" stroke="#7f1d1d" strokeWidth="0.7" />
+                  <circle cx="16.5" cy="16.4" r="1" fill="#fecaca" />
+                  <circle cx="21.4" cy="18.5" r="0.9" fill="#fecaca" />
+                  <circle cx="18.3" cy="12.9" r="0.8" fill="#fecaca" />
+                </svg>
+
+                {/* Small golden sparkle star anchored inside the button at bottom-left */}
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  className="pointer-events-none absolute -bottom-1 -left-1.5 w-4 h-4 z-10"
+                >
+                  <path d="M10,1 L12,8 L19,10 L12,12 L10,19 L8,12 L1,10 L8,8 Z" fill="#fde047" />
+                  <circle cx="10" cy="10" r="1.8" fill="#ffffff" />
+                </svg>
+              </>
+            )}
           </button>
 
           <button onClick={nextTrack} className="text-white hover:scale-110 active:scale-95 transition" aria-label="Next track">

@@ -345,6 +345,36 @@ export const ProfileModal = () => {
                         </span>
                     </div>
                 </div>
+
+                {/* New Year 2027 Theme Toggle */}
+                <div className="mt-3 p-3.5 bg-surface-highlight rounded-lg border border-white/5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500/20 to-red-500/20 border border-white/10 flex items-center justify-center shrink-0">
+                            <svg viewBox="0 0 24 24" className="w-5 h-5 text-white" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <line x1="12" y1="2" x2="12" y2="22" />
+                                <line x1="2" y1="12" x2="22" y2="12" />
+                                <line x1="4.9" y1="4.9" x2="19.1" y2="19.1" />
+                                <line x1="19.1" y1="4.9" x2="4.9" y2="19.1" />
+                                <circle cx="12" cy="12" r="2" fill="#1ed760" stroke="none" />
+                            </svg>
+                        </div>
+                        <div className="flex flex-col pr-1 min-w-0">
+                            <span className="font-medium text-sm text-white">{t('newYearTheme') || "Новогоднее оформление"}</span>
+                            <span className="text-xs text-secondary leading-snug">
+                                {t('newYearThemeDesc') || "Снег и праздничный декор на плеере"}
+                            </span>
+                        </div>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                        <input
+                            type="checkbox"
+                            className="sr-only peer"
+                            checked={appSettings.newYearThemeEnabled !== false}
+                            onChange={e => updateSettings({ newYearThemeEnabled: e.target.checked })}
+                        />
+                        <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
+                    </label>
+                </div>
             </div>
 
             {/* Features */}

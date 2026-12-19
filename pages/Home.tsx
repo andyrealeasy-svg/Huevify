@@ -10,6 +10,7 @@ import { formatCompactNumber } from '../utils/formatters.ts';
 import { getCurrentQuarterHourSlotMs, getNextQuarterHourSlotMs } from '../utils/dateUtils.ts';
 import { SkeletonBlock, SkeletonFeatureCards, SkeletonMediaCards, SkeletonTrackRows } from '../components/Skeleton.tsx';
 import { WrappedPromoBanner } from '../components/WrappedPromoBanner.tsx';
+import { NewYearCountdownBanner } from '../components/NewYearCountdownBanner.tsx';
 import { DailyMixCover } from '../components/DailyMixCover.tsx';
 import { EditorialPlaylistCover } from '../components/EditorialPlaylistCover.tsx';
 import { EditorialPlaylist } from '../types.ts';
@@ -504,8 +505,9 @@ export const Home = () => {
       {isLoading ? (
         <SkeletonBlock className="mb-8 w-full aspect-[4/3] sm:aspect-auto sm:h-[260px] md:h-[280px] lg:h-[300px] rounded-2xl" />
       ) : (
-        <div className="mt-6 mb-8 animate-appear">
+        <div className="mt-6 mb-8 space-y-3.5 animate-appear">
           <WrappedPromoBanner />
+          <NewYearCountdownBanner />
         </div>
       )}
       
@@ -517,7 +519,7 @@ export const Home = () => {
       ) : recommendations.length > 0 && (
         <div className="mb-8 animate-appear">
           <h3 className="text-xl md:text-2xl font-bold mb-4">{t('recForYou')}</h3>
-          <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 lg:grid-cols-6 pb-4 md:pb-0 snap-x no-scrollbar">
+          <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-6 pb-4 md:pb-0 snap-x no-scrollbar">
              {recommendations.map(track => {
                const allArtists = Array.from(new Set([track.artist, ...(track.mainArtists || [])]));
                const isCurrent = currentTrack?.id === track.id;
@@ -564,7 +566,7 @@ export const Home = () => {
       ) : editorialPlaylists.length > 0 && (
         <div className="mb-8 animate-appear">
           <h3 className="text-xl md:text-2xl font-bold mb-4">Плейлисты Huevify</h3>
-          <div className="flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-3 lg:grid-cols-5 md:pb-0 snap-x no-scrollbar">
+          <div className="flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-3 md:overflow-visible lg:grid-cols-5 md:pb-0 snap-x no-scrollbar">
             {editorialPlaylists.map(edPl => {
               const plTracks = (edPl.trackIds || [])
                 .map(tid => tracks.find(tr => tr.id === tid))
@@ -684,7 +686,7 @@ export const Home = () => {
       </div>
 
       <h3 className="text-xl md:text-2xl font-bold mb-4 animate-appear">{t('latestReleases')}</h3>
-      <div className={`${isLoading ? 'mb-8' : 'flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-4 md:pb-0 lg:grid-cols-5 snap-x no-scrollbar mb-8'} animate-slide-up`}>
+      <div className={`${isLoading ? 'mb-8' : 'flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-4 md:overflow-visible md:pb-0 lg:grid-cols-5 snap-x no-scrollbar mb-8'} animate-slide-up`}>
         {isLoading ? (
           <SkeletonMediaCards count={5} />
         ) : latestReleases.length === 0 ? (
@@ -714,7 +716,7 @@ export const Home = () => {
       </div>
 
       <h3 className="text-xl md:text-2xl font-bold mb-4 animate-appear">{t('popularAlbums')}</h3>
-      <div className={`${isLoading ? 'mb-8' : 'flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-4 md:pb-0 lg:grid-cols-5 snap-x no-scrollbar mb-8'} animate-slide-up`}>
+      <div className={`${isLoading ? 'mb-8' : 'flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-4 md:overflow-visible md:pb-0 lg:grid-cols-5 snap-x no-scrollbar mb-8'} animate-slide-up`}>
         {isLoading ? (
           <SkeletonMediaCards count={5} />
         ) : popularAlbums.length === 0 ? (
@@ -745,7 +747,7 @@ export const Home = () => {
 
       {/* Top 10 Artists Section */}
       <h3 className="text-xl md:text-2xl font-bold mb-4 animate-appear">{t('topArtists', 'Топ артистов')}</h3>
-      <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 lg:grid-cols-5 pb-4 md:pb-0 snap-x no-scrollbar animate-slide-up">
+      <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-5 pb-4 md:pb-0 snap-x no-scrollbar animate-slide-up">
         {isLoading ? (
           Array.from({ length: 5 }).map((_, i) => (
             <div 

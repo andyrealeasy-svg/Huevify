@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, WeeklyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary, EditorialPlaylist, EditorialPlaylistSubmission } from '../types';
+import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, WeeklyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary, EditorialPlaylist, EditorialPlaylistSubmission, FirstTrack2027Record } from '../types';
 import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
@@ -216,6 +216,8 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     liquidGlassNavDesc: "Pure liquid glass refraction for the bottom navigation bar",
     classicNav: "Classic Style",
     liquidGlassStyle: "Liquid Glass",
+    newYearTheme: "New Year theme",
+    newYearThemeDesc: "Snowfall and festive player decor",
     playlistName: "Playlist Name",
     description: "Description",
     choosePhoto: "Choose Photo",
@@ -446,6 +448,8 @@ const TRANSLATIONS: Record<string, Record<string, string>> = {
     liquidGlassNavDesc: "Эффект чистого жидкого стекла для панели навигации",
     classicNav: "Классический стиль",
     liquidGlassStyle: "Жидкое стекло",
+    newYearTheme: "Новогоднее оформление",
+    newYearThemeDesc: "Снег и праздничный декор на плеере",
     playlistName: "Название плейлиста",
     description: "Описание",
     choosePhoto: "Выберите фото",
@@ -768,6 +772,7 @@ interface StoreContextType {
   nextTrack: () => void;
   prevTrack: () => void;
   seek: (time: number) => void;
+  getPlaybackSnapshot: () => { currentTime: number; duration: number; paused: boolean; playbackRate: number; readyState: number };
   setVolume: (vol: number) => void;
   toggleRepeat: () => void;
   toggleShuffle: () => void;
@@ -796,6 +801,10 @@ interface StoreContextType {
   pauseMainPlayerForOverlay: () => void;
   openWrapped2026: () => void;
   exitWrapped2026: () => void;
+
+  // New Year 2027 Gift
+  firstTrack2027: FirstTrack2027Record | null;
+  markFirstTrack2027Opened: () => void;
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined);
@@ -1051,7 +1060,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     crossfade: 0,
     crossfadeEnabled: false,
     albumCoverIndexes: {},
-    liquidGlassNav: true
+    liquidGlassNav: true,
+    newYearThemeEnabled: true
   });
 
   const t = (key: string, defaultText?: string): string => {
@@ -1237,6 +1247,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isWrapped2026Loading, setIsWrapped2026Loading] = useState(false);
   const wrappedComputePromiseRef = useRef<Promise<Wrapped2026Summary | null> | null>(null);
   const wrappedAutoOpenCheckedUserRef = useRef<string | null>(null);
+  const [firstTrack2027, setFirstTrack2027] = useState<FirstTrack2027Record | null>(() => {
+    const user = StorageService.load<User | null>('huevify_current_user', null);
+    const key = `huevify_first_track_2027_${user?.id || 'guest'}`;
+    return StorageService.load<FirstTrack2027Record | null>(key, null);
+  });
+
+  useEffect(() => {
+    const key = `huevify_first_track_2027_${currentUser?.id || 'guest'}`;
+    setFirstTrack2027(StorageService.load<FirstTrack2027Record | null>(key, null));
+  }, [currentUser?.id]);
+
+  const markFirstTrack2027Opened = useCallback(() => {
+    setFirstTrack2027(prev => {
+      if (!prev || prev.opened) return prev;
+      const updated: FirstTrack2027Record = { ...prev, opened: true };
+      const key = `huevify_first_track_2027_${currentUser?.id || 'guest'}`;
+      StorageService.save(key, updated);
+      return updated;
+    });
+  }, [currentUser?.id]);
   
   // Modals
   const [isCreatePlaylistOpen, setCreatePlaylistOpen] = useState(false);
@@ -2815,7 +2845,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                       crossfade: typeof userSettings.crossfade === 'number' ? userSettings.crossfade : 0,
                       crossfadeEnabled: userSettings.crossfadeEnabled ?? (userSettings.crossfade > 0),
                       albumCoverIndexes: userSettings.albumCoverIndexes || {},
-                      liquidGlassNav: userSettings.liquidGlassNav !== undefined ? userSettings.liquidGlassNav : true
+                      liquidGlassNav: userSettings.liquidGlassNav !== undefined ? userSettings.liquidGlassNav : true,
+                      newYearThemeEnabled: userSettings.newYearThemeEnabled !== undefined ? userSettings.newYearThemeEnabled : true
                   });
               } else {
                   // Default settings
@@ -2827,7 +2858,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     crossfade: 0,
                     crossfadeEnabled: false,
                     albumCoverIndexes: {},
-                    liquidGlassNav: true
+                    liquidGlassNav: true,
+                    newYearThemeEnabled: true
                   });
               }
 
@@ -6407,6 +6439,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             return newHistory;
         });
     }
+
+    // Record the user's very first track played in 2027 (in their local timezone)
+    if (new Date().getFullYear() >= 2027 && !firstTrack2027) {
+      const storageKey = `huevify_first_track_2027_${currentUser?.id || 'guest'}`;
+      const existing = StorageService.load<FirstTrack2027Record | null>(storageKey, null);
+      if (!existing) {
+        const record: FirstTrack2027Record = {
+          trackId: track.id,
+          title: track.title,
+          artist: Array.from(new Set([track.artist, ...(track.mainArtists || [])])).join(', '),
+          album: track.album || '',
+          cover: getTrackCover(track) || track.cover || '',
+          playedAt: new Date().toISOString(),
+          opened: false,
+        };
+        StorageService.save(storageKey, record);
+        setFirstTrack2027(record);
+      }
+    }
     
     const normalizeAudioUrl = (url?: string | null): string => {
       if (!url) return '';
@@ -6709,6 +6760,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProgress(time);
     crossfadeTriggeredRef.current = false;
   };
+
+  const getPlaybackSnapshot = useCallback(() => {
+    const activeAudio = getActiveAudio();
+    const cur = Number.isFinite(activeAudio.currentTime) ? activeAudio.currentTime : 0;
+    const dur = Number.isFinite(activeAudio.duration) && activeAudio.duration > 0 ? activeAudio.duration : 0;
+    const rate = Number.isFinite(activeAudio.playbackRate) && activeAudio.playbackRate > 0 ? activeAudio.playbackRate : 1;
+    const readyState = Number.isFinite(activeAudio.readyState) ? activeAudio.readyState : 0;
+    return {
+      currentTime: cur,
+      duration: dur,
+      paused: activeAudio.paused,
+      playbackRate: rate,
+      readyState,
+    };
+  }, []);
   
   const getNextAlbumContext = (targetTrack: Track): string | undefined => {
     if (!activePlaybackAlbumId) return undefined;
@@ -7755,10 +7821,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDeleteModalOpen, playlistToDelete, openDeleteModal, closeDeleteModal, confirmDeletePlaylist,
       isProfileModalOpen, setProfileModalOpen, likedPlaylistId, notifications, showNotification, dismissNotification,
       shareModalData, openShareModal, closeShareModal, popularMode, setPopularMode,
-      setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, setVolume, toggleRepeat, toggleShuffle,
+      setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, getPlaybackSnapshot, setVolume, toggleRepeat, toggleShuffle,
       createPlaylist, editPlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, togglePlaylistSave, toggleLike, isLiked,
       toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo, reloadArtistAndModerationData,
-      wrapped2026Summary, isWrapped2026Loading, loadOrComputeWrapped2026, markWrapped2026Completed, saveWrapped2026PlaylistAction, pauseMainPlayerForOverlay, openWrapped2026, exitWrapped2026
+      wrapped2026Summary, isWrapped2026Loading, loadOrComputeWrapped2026, markWrapped2026Completed, saveWrapped2026PlaylistAction, pauseMainPlayerForOverlay, openWrapped2026, exitWrapped2026,
+      firstTrack2027, markFirstTrack2027Opened
     }}>
       {children}
     </StoreContext.Provider>

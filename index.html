@@ -70,6 +70,8 @@
       ::-webkit-scrollbar-track { background: transparent; }
       ::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.3); border-radius: 20px; border: 3px solid transparent; background-clip: content-box; }
       ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, 0.5); }
+      .no-scrollbar::-webkit-scrollbar { display: none; width: 0; height: 0; }
+      .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
       .range-slider { -webkit-appearance: none; height: 4px; border-radius: 2px; background: #4d4d4d; outline: none; }
       .range-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%; background: white; cursor: pointer; opacity: 0; transition: opacity 0.2s; }
       .group:hover .range-slider::-webkit-slider-thumb { opacity: 1; }
@@ -571,6 +573,100 @@
         will-change: transform, opacity;
       }
 
+      /* New Year 2027 Event Animations (lightweight compositor-only) */
+      @keyframes hueSnowFall {
+        0% {
+          transform: translate3d(0, -16px, 0);
+        }
+        50% {
+          transform: translate3d(var(--sf-drift, 16px), 52vh, 0);
+        }
+        100% {
+          transform: translate3d(0, 106vh, 0);
+        }
+      }
+      .hue-snowflake {
+        animation: hueSnowFall var(--sf-dur, 12s) linear var(--sf-del, 0s) infinite;
+        will-change: transform;
+      }
+      @keyframes hueSnowPileCycle {
+        0% {
+          transform: scaleY(0.05);
+          opacity: 0;
+        }
+        28% {
+          transform: scaleY(0.95);
+          opacity: 0.92;
+        }
+        58% {
+          transform: scaleY(1);
+          opacity: 0.95;
+        }
+        86% {
+          transform: scaleY(0.12);
+          opacity: 0.2;
+        }
+        100% {
+          transform: scaleY(0.05);
+          opacity: 0;
+        }
+      }
+      .hue-snow-pile {
+        animation: hueSnowPileCycle var(--sp-dur, 20s) ease-in-out var(--sp-del, 0s) infinite;
+        will-change: transform, opacity;
+      }
+      @keyframes giftShake2s {
+        0%, 68%, 100% {
+          transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+        }
+        72% {
+          transform: translate3d(-1px, -3px, 0) rotate(-4.5deg) scale(1.03);
+        }
+        76% {
+          transform: translate3d(1px, -4px, 0) rotate(4.5deg) scale(1.04);
+        }
+        80% {
+          transform: translate3d(-1px, -2px, 0) rotate(-3deg) scale(1.02);
+        }
+        84% {
+          transform: translate3d(1px, -1px, 0) rotate(2.5deg) scale(1.015);
+        }
+        88% {
+          transform: translate3d(0, 0, 0) rotate(-1deg) scale(1.005);
+        }
+        92% {
+          transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+        }
+      }
+      .gift-shake-2s {
+        animation: giftShake2s 2s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+        transform-origin: center bottom;
+        will-change: transform;
+      }
+      .gift-lid-open {
+        transform: translate3d(14px, -26px, 0) rotate(20deg);
+        transform-origin: right bottom;
+      }
+      @keyframes giftConfettiDrop {
+        0% {
+          opacity: 0;
+          transform: translate3d(0, 0, 0) rotate(0deg) scale(0.6);
+        }
+        15% {
+          opacity: 1;
+          transform: translate3d(var(--cx1, 0px), var(--cy1, -60px), 0) rotate(120deg) scale(1);
+        }
+        100% {
+          opacity: 0;
+          transform: translate3d(var(--cx2, 20px), var(--cy2, 160px), 0) rotate(540deg) scale(0.85);
+        }
+      }
+      .gift-confetti-piece {
+        opacity: 0;
+        animation: giftConfettiDrop 1.5s cubic-bezier(0.16, 0.84, 0.32, 1) var(--cdel, 0ms) forwards;
+        will-change: transform, opacity;
+      }
+
       @media (prefers-reduced-motion: reduce) {
         .wrapped-overlay-enter,
         .wrapped-overlay-exit,
@@ -604,7 +700,11 @@
         .wrapped-yinyang-vortex,
         .wrapped-yinyang-counter,
         .wrapped-globe-spin,
-        .wrapped-pole-pulse {
+        .wrapped-pole-pulse,
+        .gift-shake-2s,
+        .hue-snowflake,
+        .hue-snow-pile,
+        .gift-confetti-piece {
           animation: none !important;
           transform: none !important;
           filter: none !important;
