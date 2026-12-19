@@ -860,14 +860,16 @@ export const ArtistHub = () => {
       if (!isArtistHubOpen || !currentArtist || view !== 'ARTIST_DASH') return [] as any[];
 
       const pendingReleases = releaseRequests.filter(r => r.artistId === currentArtist.id && r.status !== 'LIVE');
+      const pendingReleaseIds = new Set(pendingReleases.map(r => r.id));
       const liveAlbums = albums
           .filter(a => a.artist === currentArtist.artistName)
           .map(a => {
               const linkedReq = releaseRequests.find(r => r.id === a.id || `dist_alb_${r.id}` === a.id);
+              const resolvedId = linkedReq?.id || a.id;
               return {
-              id: a.id,
-              artistId: currentArtist.id,
-              artistName: a.artist,
+              id: resolvedId,
+              artistId: linkedReq?.artistId || currentArtist.id,
+              artistName: linkedReq?.artistName || a.artist,
               status: 'LIVE' as const,
               title: a.title,
               type: (a.type || 'Album') as ReleaseType,
@@ -899,10 +901,19 @@ export const ArtistHub = () => {
                       isUnreleased: false
                   };
               }),
-              releaseDate: a.releaseDate || new Date(a.year, 0, 1).toISOString(),
-              submissionTime: new Date().toISOString(),
-              deletionRequested: false
-          };});
+              releaseDate: a.releaseDate || linkedReq?.releaseDate || new Date(a.year, 0, 1).toISOString(),
+              releaseTime: linkedReq?.releaseTime || (a.releaseTime && a.releaseTime !== '00:00' ? a.releaseTime : undefined),
+              releaseMessage: linkedReq?.releaseMessage,
+              isAnnouncement: a.isAnnouncement ?? linkedReq?.isAnnouncement,
+              hideTrackMetadata: a.hideTrackMetadata ?? linkedReq?.hideTrackMetadata,
+              announcementDate: a.announcementDate || linkedReq?.announcementDate,
+              announcementTime: a.announcementTime || linkedReq?.announcementTime,
+              linkedAnnouncementId: linkedReq?.linkedAnnouncementId,
+              linkedReleaseId: linkedReq?.linkedReleaseId,
+              submissionTime: linkedReq?.submissionTime || new Date().toISOString(),
+              deletionRequested: linkedReq?.deletionRequested || false
+          };})
+          .filter(a => !pendingReleaseIds.has(a.id));
 
       const getReleaseDateTime = (r: { releaseDate?: string; releaseTime?: string; submissionTime?: string }): number => {
           if (r.releaseDate) {
@@ -1538,106 +1549,129 @@ export const ArtistHub = () => {
           return;
       }
 
-      // Determine Artist Identity
-      const overrideArtist = currentModerator ? {
-          artistId: isEditing && editingId && !editingId.startsWith('a') ? (releaseRequests.find(r => r.id === editingId)?.artistId || `va_${Date.now()}`) : `va_${Date.now()}`,
-          artistName: distArtistName || "Various Artists"
-      } : undefined;
+      try {
+          const normalizedEditingId = editingId && editingId.startsWith('dist_alb_')
+              ? editingId.slice('dist_alb_'.length)
+              : editingId;
+          const existingReq = normalizedEditingId
+              ? releaseRequests.find(r => r.id === normalizedEditingId || `dist_alb_${r.id}` === editingId)
+              : undefined;
+          const existingAlbum = editingId
+              ? albums.find(a => a.id === editingId || (normalizedEditingId && (a.id === normalizedEditingId || a.id === `dist_alb_${normalizedEditingId}`)))
+              : undefined;
 
-      // Ensure any tracks or covers still in data: format are uploaded to Supabase Storage if connected
-      let finalTracks = distTracks;
-      let finalCovers = distCovers;
+          // Determine Artist Identity
+          const overrideArtist = currentModerator ? {
+              artistId: isEditing && normalizedEditingId && !normalizedEditingId.startsWith('a')
+                  ? (existingReq?.artistId || `va_${Date.now()}`)
+                  : `va_${Date.now()}`,
+              artistName: distArtistName || existingReq?.artistName || existingAlbum?.artist || "Various Artists"
+          } : undefined;
 
-      if (isSupabaseConfigured()) {
-          finalTracks = await Promise.all(distTracks.map(async (t) => {
-              if (t.fileUrl && t.fileUrl.startsWith('data:')) {
-                  try {
-                      const url = await SupabaseService.uploadMedia(t.fileUrl, 'tracks', `${t.title}.mp3`);
-                      if (url) return { ...t, fileUrl: url };
-                  } catch (e) {
-                      console.warn('Track storage upload fallback:', e);
-                  }
-              }
-              return t;
-          }));
+          // Ensure any tracks or covers still in data: format are uploaded to Supabase Storage if connected
+          let finalTracks = distTracks;
+          let finalCovers = distCovers;
 
-          const finalCoverThumbs = [...distCoverThumbs];
-          finalCovers = await Promise.all(distCovers.map(async (c, idx) => {
-              if (c && c.startsWith('data:')) {
-                  try {
-                      const url = await SupabaseService.uploadMedia(c, 'covers', `cover_${idx}.jpg`);
-                      if (url) return url;
-                  } catch (e) {
-                      console.warn('Cover storage upload fallback:', e);
-                  }
-              }
-              return c;
-          }));
-
-          const normalizedThumbs = finalCovers.map((_, idx) => finalCoverThumbs[idx] || '');
-          const hasAnyThumbs = normalizedThumbs.some(Boolean);
-          if (hasAnyThumbs) {
-              setDistCoverThumbs(normalizedThumbs);
-          }
-      }
-
-      const normalizedCoverThumbs = finalCovers.map((_, idx) => distCoverThumbs[idx] || '');
-      const hasCoverThumbs = normalizedCoverThumbs.some(Boolean);
-
-      const payload = {
-          title: distTitle,
-          type: distType,
-          genre: distGenre,
-          label: distLabel || (currentArtist?.artistName || distArtistName || "Independent"),
-          covers: finalCovers,
-          coverThumbs: hasCoverThumbs ? normalizedCoverThumbs : undefined,
-          additionalMainArtists: distMainArtists,
-          tracks: finalTracks,
-          releaseDate: distDate,
-          releaseTime: distTime,
-          releaseMessage: distMsg,
-          isAnnouncement: isAnnouncement,
-          hideTrackMetadata: isAnnouncement ? hideTrackMetadata : false,
-          announcementDate: isAnnouncement && !publishAnnouncementImmediately && announcementDate ? announcementDate : undefined,
-          announcementTime: isAnnouncement && !publishAnnouncementImmediately && announcementTime ? announcementTime : undefined,
-          linkedAnnouncementId: (!isAnnouncement && distType !== 'Single' && distLinkedAnnouncementId) ? distLinkedAnnouncementId : undefined
-      };
-
-      if (isEditing && editingId) {
-          updateReleaseRequest(editingId, {
-              ...payload,
-              // If mod is editing, allow updating artist name/id
-              artistName: overrideArtist?.artistName || releaseRequests.find(r => r.id === editingId)?.artistName || ""
-          });
-          showNotification(t('releaseUpdated'), "success");
-      } else {
-          submitRelease(payload, overrideArtist);
-          showNotification(isAnnouncement ? "Анонс альбома успешно создан!" : t('releaseSubmitted'), "success");
-      }
-
-      // Clear active draft if this release was from a draft
-      if (activeDraftId) {
-          const key = getDraftsKey();
-          const existing = StorageService.load<ReleaseDraft[]>(key, []);
-          const updated = existing.filter(d => d.id !== activeDraftId);
-          StorageService.save(key, updated);
-          invalidateDraftSync(key);
-          setDrafts(updated);
           if (isSupabaseConfigured()) {
-              SupabaseService.deleteDraft(activeDraftId).catch(err => {
-                  console.warn("Cloud delete draft on submit error:", err);
-              });
+              finalTracks = await Promise.all(distTracks.map(async (t) => {
+                  if (t.fileUrl && t.fileUrl.startsWith('data:')) {
+                      try {
+                          const url = await SupabaseService.uploadMedia(t.fileUrl, 'tracks', `${t.title}.mp3`);
+                          if (url) return { ...t, fileUrl: url };
+                      } catch (e) {
+                          console.warn('Track storage upload fallback:', e);
+                      }
+                  }
+                  return t;
+              }));
+
+              const finalCoverThumbs = [...distCoverThumbs];
+              finalCovers = await Promise.all(distCovers.map(async (c, idx) => {
+                  if (c && c.startsWith('data:')) {
+                      try {
+                          const url = await SupabaseService.uploadMedia(c, 'covers', `cover_${idx}.jpg`);
+                          if (url) return url;
+                      } catch (e) {
+                          console.warn('Cover storage upload fallback:', e);
+                      }
+                  }
+                  return c;
+              }));
+
+              const normalizedThumbs = finalCovers.map((_, idx) => finalCoverThumbs[idx] || '');
+              const hasAnyThumbs = normalizedThumbs.some(Boolean);
+              if (hasAnyThumbs) {
+                  setDistCoverThumbs(normalizedThumbs);
+              }
           }
-      }
 
-      // Navigate back
-      if (currentModerator) {
-          setView('MOD_ALL_RELEASES');
-      } else {
-          setView('ARTIST_DASH');
-      }
+          const normalizedCoverThumbs = finalCovers.map((_, idx) => distCoverThumbs[idx] || '');
+          const hasCoverThumbs = normalizedCoverThumbs.some(Boolean);
 
-      resetDistForm();
+          const payload = {
+              title: distTitle,
+              type: distType,
+              genre: distGenre,
+              label: distLabel || (currentArtist?.artistName || distArtistName || "Independent"),
+              covers: finalCovers,
+              coverThumbs: hasCoverThumbs ? normalizedCoverThumbs : undefined,
+              additionalMainArtists: distMainArtists,
+              tracks: finalTracks,
+              releaseDate: distDate,
+              releaseTime: distTime,
+              releaseMessage: distMsg,
+              isAnnouncement: isAnnouncement,
+              hideTrackMetadata: isAnnouncement ? hideTrackMetadata : false,
+              announcementDate: isAnnouncement && !publishAnnouncementImmediately && announcementDate ? announcementDate : undefined,
+              announcementTime: isAnnouncement && !publishAnnouncementImmediately && announcementTime ? announcementTime : undefined,
+              linkedAnnouncementId: (!isAnnouncement && distType !== 'Single' && distLinkedAnnouncementId) ? distLinkedAnnouncementId : undefined
+          };
+
+          if (isEditing && editingId) {
+              const resolvedArtistName = overrideArtist?.artistName || existingReq?.artistName || existingAlbum?.artist || currentArtist?.artistName || "";
+              const resolvedArtistId = overrideArtist?.artistId || existingReq?.artistId || currentArtist?.id;
+              const updatedOk = updateReleaseRequest(editingId, {
+                  ...payload,
+                  artistName: resolvedArtistName,
+                  ...(existingReq?.artistId ? {} : (resolvedArtistId ? { artistId: resolvedArtistId } : {}))
+              });
+              if (updatedOk === false) {
+                  showNotification("Не удалось обновить релиз. Попробуйте ещё раз.", "error");
+                  return;
+              }
+              showNotification(t('releaseUpdated'), "success");
+          } else {
+              submitRelease(payload, overrideArtist);
+              showNotification(isAnnouncement ? "Анонс альбома успешно создан!" : t('releaseSubmitted'), "success");
+          }
+
+          // Clear active draft if this release was from a draft
+          if (activeDraftId) {
+              const key = getDraftsKey();
+              const existing = StorageService.load<ReleaseDraft[]>(key, []);
+              const updated = existing.filter(d => d.id !== activeDraftId);
+              StorageService.save(key, updated);
+              invalidateDraftSync(key);
+              setDrafts(updated);
+              if (isSupabaseConfigured()) {
+                  SupabaseService.deleteDraft(activeDraftId).catch(err => {
+                      console.warn("Cloud delete draft on submit error:", err);
+                  });
+              }
+          }
+
+          // Navigate back
+          if (currentModerator) {
+              setView('MOD_ALL_RELEASES');
+          } else {
+              setView('ARTIST_DASH');
+          }
+
+          resetDistForm();
+      } catch (err) {
+          console.error('Failed to submit/update release:', err);
+          showNotification("Не удалось сохранить изменения релиза.", "error");
+      }
   };
 
   const resetDistForm = (forAnnouncement: boolean = false) => {

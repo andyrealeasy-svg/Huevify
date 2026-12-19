@@ -650,7 +650,7 @@ interface StoreContextType {
       release: Omit<ReleaseRequest, 'id' | 'status' | 'artistId' | 'artistName' | 'submissionTime'>,
       overrideArtist?: { artistId: string, artistName: string }
   ) => void;
-  updateReleaseRequest: (id: string, data: Partial<ReleaseRequest>) => void;
+  updateReleaseRequest: (id: string, data: Partial<ReleaseRequest>) => boolean;
   submitProfileEdit: (edit: Omit<ProfileEditRequest, 'id' | 'status' | 'artistId' | 'artistName'>) => void;
   deleteRelease: (releaseId: string) => void | Promise<void>;
   completeAnnouncementTransition: (announcementAlbumId: string, targetAlbumId?: string) => void;
@@ -3474,15 +3474,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
   };
 
-  const updateReleaseRequest = (id: string, data: Partial<ReleaseRequest>) => {
+  const updateReleaseRequest = (id: string, data: Partial<ReleaseRequest>): boolean => {
+      const normalizedId = id.startsWith('dist_alb_') ? id.slice('dist_alb_'.length) : id;
+      const existingById = releaseRequests.find(r => r.id === id || r.id === normalizedId);
+      const targetId = existingById ? existingById.id : normalizedId;
+
       // Check if updating a "legacy" ID that doesn't exist in requests yet (Migration scenario)
-      if (id.startsWith('a') && !releaseRequests.find(r => r.id === id)) {
+      if (targetId.startsWith('a') && !existingById) {
           // This is a legacy album being "edited". We need to create a new Request for it with the legacy ID
           // to overwrite the static data in refreshLibrary
+          const matchedAlbum = albums.find(a => a.id === targetId || a.id === id);
+          const resolvedArtistId = data.artistId || currentArtist?.id || `va_${Date.now()}`;
+          const resolvedArtistName = data.artistName || matchedAlbum?.artist || currentArtist?.artistName || 'Various Artists';
           const newRequest: ReleaseRequest = {
               ...data as ReleaseRequest, // Data contains the full form state
-              id: id, // Keep legacy ID to override
-              status: 'LIVE', // Directly live if mod edits legacy
+              id: targetId, // Keep legacy ID to override
+              artistId: resolvedArtistId,
+              artistName: resolvedArtistName,
+              status: 'LIVE', // Directly live if editing legacy
               submissionTime: new Date().toISOString()
           };
           const updated = [...releaseRequests, newRequest];
@@ -3508,19 +3517,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   });
               }
           }
-          return;
+          return true;
       }
 
-      let updated = releaseRequests.map(r => r.id === id ? { ...r, ...data } : r);
-      if (data.linkedAnnouncementId) {
-          updated = updated.map(r => r.id === data.linkedAnnouncementId ? { ...r, linkedReleaseId: id } : r);
+      if (!existingById) {
+          console.warn('updateReleaseRequest: release not found for id:', id);
+          return false;
+      }
+
+      const safeData: Partial<ReleaseRequest> = { ...data };
+      if (!safeData.artistName && existingById.artistName) {
+          delete safeData.artistName;
+      }
+      if (!safeData.artistId && existingById.artistId) {
+          delete safeData.artistId;
+      }
+
+      let updated = releaseRequests.map(r => r.id === targetId ? { ...r, ...safeData } : r);
+      if (safeData.linkedAnnouncementId) {
+          updated = updated.map(r => r.id === safeData.linkedAnnouncementId ? { ...r, linkedReleaseId: targetId } : r);
       }
       setReleaseRequests(updated);
       StorageService.save('huevify_release_requests', updated);
       notifySync('ARTIST_DATA_UPDATE');
       
       // If it's live or approved, we need to refresh the library to reflect changes
-      const req = updated.find(r => r.id === id);
+      const req = updated.find(r => r.id === targetId);
       if (req && (req.status === 'LIVE' || req.status === 'APPROVED')) {
           refreshLibrary(updated);
       }
@@ -3548,6 +3570,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               });
           }
       }
+      return true;
   };
 
   const submitProfileEdit = (editData: Omit<ProfileEditRequest, 'id' | 'status' | 'artistId' | 'artistName'>) => {
