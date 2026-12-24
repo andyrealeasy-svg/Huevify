@@ -109,7 +109,8 @@ const truncateText = (ctx: CanvasRenderingContext2D, text: string, maxWidth: num
 
 export async function generateWrappedShareCardBlob(
   summary: Wrapped2026Summary,
-  theme: WrappedCardTheme = 'acid-chrome'
+  theme: WrappedCardTheme = 'acid-chrome',
+  isEn = false
 ): Promise<Blob | null> {
   const width = 1080;
   const height = 1920;
@@ -192,7 +193,7 @@ export async function generateWrappedShareCardBlob(
   ctx.transform(1, 0, 0.22, 1, 0, 0);
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '800 20px "Inter", sans-serif';
-  ctx.fillText('ИТОГИ ГОДА · 2026', 22, 29);
+  ctx.fillText(isEn ? 'YEAR IN REVIEW · 2026' : 'ИТОГИ ГОДА · 2026', 22, 29);
   ctx.restore();
 
   // Hero Cover Art with Offset Shadow Backing Plate + Chrome Gradient Rim + Starburst
@@ -238,7 +239,7 @@ export async function generateWrappedShareCardBlob(
   const rightColX = 520;
   ctx.fillStyle = cfg.accent;
   ctx.font = '800 22px "Inter", sans-serif';
-  ctx.fillText('МИНУТ В 2026', rightColX, 326);
+  ctx.fillText(isEn ? 'MINUTES IN 2026' : 'МИНУТ В 2026', rightColX, 326);
 
   // Chrome gradient minutes number
   const numGrad = ctx.createLinearGradient(rightColX, 340, rightColX, 430);
@@ -247,11 +248,11 @@ export async function generateWrappedShareCardBlob(
   numGrad.addColorStop(1, '#A1A1AA');
   ctx.fillStyle = numGrad;
   ctx.font = '900 92px Unbounded, sans-serif';
-  ctx.fillText(summary.totalMinutes.toLocaleString('ru-RU'), rightColX, 422);
+  ctx.fillText(summary.totalMinutes.toLocaleString(isEn ? 'en-US' : 'ru-RU'), rightColX, 422);
 
   ctx.fillStyle = cfg.emerald;
   ctx.font = '700 25px "Inter", sans-serif';
-  ctx.fillText(`${summary.totalListens.toLocaleString('ru-RU')} прослушиваний`, rightColX, 468);
+  ctx.fillText(`${summary.totalListens.toLocaleString(isEn ? 'en-US' : 'ru-RU')} ${isEn ? 'plays' : 'прослушиваний'}`, rightColX, 468);
 
   if (summary.soundStatus.qualified && summary.soundStatus.primary) {
     const boxY = 504;
@@ -264,11 +265,15 @@ export async function generateWrappedShareCardBlob(
 
     ctx.fillStyle = cfg.accent;
     ctx.font = '800 18px "Inter", sans-serif';
-    ctx.fillText('ЗВУКОВОЙ СТАТУС', rightColX + 26, boxY + 44);
+    ctx.fillText(isEn ? 'SOUND STATUS' : 'ЗВУКОВОЙ СТАТУС', rightColX + 26, boxY + 44);
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '800 31px Unbounded, sans-serif';
-    ctx.fillText(truncateText(ctx, summary.soundStatus.primary.titleRu, 440), rightColX + 26, boxY + 96);
+    ctx.fillText(
+      truncateText(ctx, isEn ? summary.soundStatus.primary.titleEn : summary.soundStatus.primary.titleRu, 440),
+      rightColX + 26,
+      boxY + 96
+    );
 
     ctx.fillStyle = 'rgba(255,255,255,0.72)';
     ctx.font = '600 21px "Inter", sans-serif';
@@ -289,7 +294,7 @@ export async function generateWrappedShareCardBlob(
 
   ctx.fillStyle = cfg.accent;
   ctx.font = '800 22px Unbounded, sans-serif';
-  ctx.fillText('ТОП АРТИСТОВ', 100, listsTopY + 56);
+  ctx.fillText(isEn ? 'TOP ARTISTS' : 'ТОП АРТИСТОВ', 100, listsTopY + 56);
 
   summary.topArtists.slice(0, 5).forEach((art, idx) => {
     const rowY = listsTopY + 126 + idx * 100;
@@ -303,7 +308,7 @@ export async function generateWrappedShareCardBlob(
 
     ctx.fillStyle = 'rgba(255,255,255,0.6)';
     ctx.font = '500 20px "Inter", sans-serif';
-    ctx.fillText(`${art.listens} просл.`, 172, rowY + 32);
+    ctx.fillText(`${art.listens} ${isEn ? 'plays' : 'просл.'}`, 172, rowY + 32);
   });
 
   // Panel 2: Top Tracks
@@ -317,7 +322,7 @@ export async function generateWrappedShareCardBlob(
 
   ctx.fillStyle = cfg.emerald;
   ctx.font = '800 22px Unbounded, sans-serif';
-  ctx.fillText('ТОП ТРЕКОВ', col2X + 32, listsTopY + 56);
+  ctx.fillText(isEn ? 'TOP TRACKS' : 'ТОП ТРЕКОВ', col2X + 32, listsTopY + 56);
 
   summary.topTracks.slice(0, 5).forEach((trk, idx) => {
     const rowY = listsTopY + 126 + idx * 100;
@@ -344,9 +349,9 @@ export async function generateWrappedShareCardBlob(
   ctx.stroke();
 
   const statsRow = [
-    { label: 'ГЛАВНЫЙ ЖАНР', val: summary.topGenres[0]?.labelRu || 'Разное' },
-    { label: 'РЕЛИЗ ГОДА', val: summary.topAlbums[0]?.title || '—' },
-    { label: 'АКТИВНЫХ ДНЕЙ', val: `${summary.activeDaysCount} дн.` },
+    { label: isEn ? 'TOP GENRE' : 'ГЛАВНЫЙ ЖАНР', val: (isEn ? summary.topGenres[0]?.labelEn : summary.topGenres[0]?.labelRu) || (isEn ? 'Various' : 'Разное') },
+    { label: isEn ? 'RELEASE OF YEAR' : 'РЕЛИЗ ГОДА', val: summary.topAlbums[0]?.title || '—' },
+    { label: isEn ? 'ACTIVE DAYS' : 'АКТИВНЫХ ДНЕЙ', val: `${summary.activeDaysCount} ${isEn ? 'd' : 'дн.'}` },
   ];
 
   statsRow.forEach((st, i) => {
@@ -364,7 +369,9 @@ export async function generateWrappedShareCardBlob(
     ctx.fillStyle = 'rgba(255,255,255,0.75)';
     ctx.font = '600 23px "Inter", sans-serif';
     ctx.fillText(
-      `Лучшая серия: ${summary.longestStreakDays} дн. подряд · Уникальных треков: ${summary.uniqueTracksCount}`,
+      isEn
+        ? `Best streak: ${summary.longestStreakDays} days in a row · Unique tracks: ${summary.uniqueTracksCount}`
+        : `Лучшая серия: ${summary.longestStreakDays} дн. подряд · Уникальных треков: ${summary.uniqueTracksCount}`,
       104,
       bottomStripY + 230
     );
@@ -382,7 +389,7 @@ export async function generateWrappedShareCardBlob(
   ctx.textAlign = 'right';
   ctx.fillStyle = 'rgba(255,255,255,0.6)';
   ctx.font = '700 18px Unbounded, sans-serif';
-  ctx.fillText('10 СЕН — 14 ДЕК 2026', width - 134, height - 70);
+  ctx.fillText(isEn ? 'SEP 10 — DEC 14, 2026' : '10 СЕН — 14 ДЕК 2026', width - 134, height - 70);
   ctx.textAlign = 'left';
 
   return new Promise(resolve => {

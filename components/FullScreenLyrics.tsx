@@ -21,8 +21,9 @@ export const FullScreenLyrics: React.FC = () => {
     currentTrack, setCurrentTrack, isPlaying, togglePlay, nextTrack, prevTrack, 
     progress, duration, seek, volume, setVolume,
     isFullScreenLyricsOpen, setFullScreenLyricsOpen, getTrackCover,
-    goToArtist
+    goToArtist, appSettings
   } = useStore();
+  const isEn = appSettings?.language === 'English';
 
   const cover = currentTrack ? getTrackCover(currentTrack) : '';
   const activeLineRef = useRef<HTMLDivElement | null>(null);
@@ -278,8 +279,8 @@ export const FullScreenLyrics: React.FC = () => {
             type="button"
             onClick={() => setFullScreenLyricsOpen(false)}
             className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/15 active:scale-95 transition flex items-center justify-center text-white border border-white/10 shadow-sm"
-            title="Назад"
-            aria-label="Назад"
+            title={isEn ? 'Back' : 'Назад'}
+            aria-label={isEn ? 'Back' : 'Назад'}
           >
             <ArrowLeft size={20} className="md:hidden" />
             <X size={20} className="hidden md:block" />
@@ -318,7 +319,7 @@ export const FullScreenLyrics: React.FC = () => {
 
         {/* Right header label */}
         <div className="text-xs text-zinc-400 font-medium">
-          Текст песни
+          {isEn ? 'Lyrics' : 'Текст песни'}
         </div>
       </header>
 
@@ -362,7 +363,7 @@ export const FullScreenLyrics: React.FC = () => {
         ) : rawPlainLyrics ? (
           <div className="max-w-3xl py-8 text-center sm:text-left">
             <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-6">
-              Текст песни (без синхронизации)
+              {isEn ? 'Lyrics (unsynced)' : 'Текст песни (без синхронизации)'}
             </div>
             {rawPlainLyrics.split('\n').map((line, idx) => (
               <p key={idx} className="text-xl sm:text-2xl font-bold text-white/90 leading-relaxed mb-2">
@@ -375,9 +376,9 @@ export const FullScreenLyrics: React.FC = () => {
             <div className="w-14 h-14 rounded-full bg-white/10 flex items-center justify-center text-zinc-400">
               <Mic2 size={26} />
             </div>
-            <h3 className="text-lg font-bold text-white">Текст трека пока не добавлен</h3>
+            <h3 className="text-lg font-bold text-white">{isEn ? 'No lyrics yet' : 'Текст трека пока не добавлен'}</h3>
             <p className="text-xs text-zinc-400 max-w-xs">
-              Артист еще не загрузил слова для этой композиции.
+              {isEn ? 'The artist has not uploaded lyrics for this track yet.' : 'Артист еще не загрузил слова для этой композиции.'}
             </p>
           </div>
         )}
@@ -397,7 +398,7 @@ export const FullScreenLyrics: React.FC = () => {
               value={progress}
               onChange={(e) => seek(Number(e.target.value))}
               className="absolute w-full h-full opacity-0 cursor-pointer z-10"
-              aria-label="Прогресс"
+              aria-label={isEn ? 'Progress' : 'Прогресс'}
             />
             <div
               className="h-full bg-white rounded-full transition-[width] duration-75"
@@ -412,7 +413,7 @@ export const FullScreenLyrics: React.FC = () => {
           <button 
             onClick={prevTrack} 
             className="text-zinc-400 hover:text-white transition active:scale-95"
-            title="Предыдущий трек"
+            title={isEn ? 'Previous track' : 'Предыдущий трек'}
           >
             <SkipBack size={22} fill="currentColor" />
           </button>
@@ -420,7 +421,7 @@ export const FullScreenLyrics: React.FC = () => {
           <button 
             onClick={togglePlay} 
             className="w-10 h-10 bg-white hover:bg-zinc-200 text-black rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition shadow"
-            title={isPlaying ? "Пауза" : "Воспроизведение"}
+            title={isPlaying ? (isEn ? 'Pause' : 'Пауза') : (isEn ? 'Play' : 'Воспроизведение')}
           >
             {isPlaying ? (
               <Pause size={20} fill="currentColor" />
@@ -432,7 +433,7 @@ export const FullScreenLyrics: React.FC = () => {
           <button 
             onClick={nextTrack} 
             className="text-zinc-400 hover:text-white transition active:scale-95"
-            title="Следующий трек"
+            title={isEn ? 'Next track' : 'Следующий трек'}
           >
             <SkipForward size={22} fill="currentColor" />
           </button>

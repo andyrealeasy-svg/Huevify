@@ -3,12 +3,13 @@ import { useStore } from '../context/StoreContext.tsx';
 import wrappedChromeArt from '../src/assets/images/wrapped_y2k_chrome_1796927074456.jpg';
 
 export const WrappedPromoBanner: React.FC = () => {
-  const { openWrapped2026, wrapped2026Summary } = useStore();
+  const { openWrapped2026, wrapped2026Summary, appSettings } = useStore();
   const isCompleted = Boolean(wrapped2026Summary?.completedAt);
+  const isEn = appSettings?.language === 'English';
 
   return (
     <section
-      aria-label="Huevify Wrapped 2026 — Итоги года"
+      aria-label={isEn ? 'Huevify Wrapped 2026 — Year in Review' : 'Huevify Wrapped 2026 — Итоги года'}
       onClick={openWrapped2026}
       role="button"
       tabIndex={0}
@@ -29,7 +30,7 @@ export const WrappedPromoBanner: React.FC = () => {
       {/* Bespoke Y2K 3D Liquid Chrome Artwork */}
       <img
         src={wrappedChromeArt}
-        alt="Huevify Wrapped 2026 — хромированный Y2K визуал"
+        alt={isEn ? 'Huevify Wrapped 2026 — Y2K chrome visual' : 'Huevify Wrapped 2026 — хромированный Y2K визуал'}
         referrerPolicy="no-referrer"
         className="absolute inset-0 h-full w-full object-cover object-right md:object-[72%_44%] opacity-95 transition-transform duration-700 ease-out group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100"
       />
@@ -78,7 +79,7 @@ export const WrappedPromoBanner: React.FC = () => {
           </div>
 
           <div className="flex items-baseline gap-1.5">
-            <span className="font-sans font-medium text-xs sm:text-sm text-zinc-300">выпуск</span>
+            <span className="font-sans font-medium text-xs sm:text-sm text-zinc-300">{isEn ? 'edition' : 'выпуск'}</span>
             <span className="font-display text-base sm:text-xl md:text-2xl font-black tracking-tight text-[#D9FF00]">
               2026
             </span>
@@ -89,7 +90,7 @@ export const WrappedPromoBanner: React.FC = () => {
         <div className="my-auto flex flex-col items-start max-w-[92%] sm:max-w-[72%] lg:max-w-[68%]">
           <div className="mb-1.5 sm:mb-2 inline-block -skew-x-12 bg-[#2563EB] px-2.5 py-0.5 sm:px-3 sm:py-0.5 shadow-[3px_3px_0_rgba(255,255,255,0.9)]">
             <span className="block skew-x-12 font-sans text-[9px] sm:text-[10px] font-extrabold uppercase tracking-[0.18em] text-white">
-              ИТОГИ ГОДА · 2026
+              {isEn ? 'YEAR IN REVIEW · 2026' : 'ИТОГИ ГОДА · 2026'}
             </span>
           </div>
 
@@ -109,11 +110,13 @@ export const WrappedPromoBanner: React.FC = () => {
           <div className="mt-2 sm:mt-3 inline-flex items-center gap-3">
             <div className="-rotate-2 group-hover:rotate-0 transition-transform duration-300 bg-[#D9FF00] px-3 sm:px-4 py-1 sm:py-1.5 shadow-[5px_5px_0px_#2563EB] sm:shadow-[6px_6px_0px_#2563EB]">
               <span className="font-sans text-xs sm:text-base md:text-lg font-black uppercase tracking-tight text-[#070709]">
-                {isCompleted ? 'ОТКРЫТЬ ИТОГИ' : 'СМОТРЕТЬ WRAPPED'}
+                {isCompleted
+                  ? (isEn ? 'OPEN RECAP' : 'ОТКРЫТЬ ИТОГИ')
+                  : (isEn ? 'WATCH WRAPPED' : 'СМОТРЕТЬ WRAPPED')}
               </span>
             </div>
             <span className="hidden sm:inline-block font-sans font-medium text-sm md:text-base text-zinc-200 border-b border-white/25 pb-0.5">
-              твой год в звуке
+              {isEn ? 'your year in sound' : 'твой год в звуке'}
             </span>
           </div>
         </div>
@@ -121,10 +124,12 @@ export const WrappedPromoBanner: React.FC = () => {
         {/* Bottom Editorial Footer */}
         <div className="flex items-center justify-between gap-3">
           <p className="hidden sm:block text-xs md:text-[13px] text-zinc-300 font-medium truncate">
-            23 экрана вашей истории: главные треки, любимые артисты, звуковой статус и личный плейлист Top 50.
+            {isEn
+              ? '23 screens of your story: top tracks, favorite artists, sound aura and your personal Top 50 playlist.'
+              : '23 экрана вашей истории: главные треки, любимые артисты, звуковой статус и личный плейлист Top 50.'}
           </p>
           <p className="sm:hidden text-[11px] text-zinc-300 font-medium truncate">
-            23 экрана и персональный саундтрек
+            {isEn ? '23 screens & your personal soundtrack' : '23 экрана и персональный саундтрек'}
           </p>
         </div>
       </div>

@@ -63,6 +63,7 @@ export const Sidebar = () => {
 
   const isCompact = sidebarWidth <= 96;
   const isWide = sidebarWidth >= 348;
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const triggerSnapTransition = useCallback(() => {
@@ -468,7 +469,7 @@ export const Sidebar = () => {
                             {pl.name}
                         </span>
                         <span className="text-[10px] text-secondary/80 truncate leading-tight mt-0.5">
-                          {t('playlist')} • {pl.ownerId === currentUser?.id ? (t('you') || 'Вы') : (pl.creatorName || t('systemPlaylist', 'Подборка'))}
+                          {t('playlist')} • {pl.ownerId === currentUser?.id ? t('you', isEn ? 'You' : 'Вы') : (pl.creatorName || t('systemPlaylist', isEn ? 'Mix' : 'Подборка'))}
                         </span>
                     </div>
                 </li>
@@ -540,7 +541,7 @@ export const Sidebar = () => {
             <div className={`p-3 text-center text-xs text-secondary/60 font-medium overflow-hidden transition-all duration-300 ${EASE_CLASS} ${
               isCompact ? 'opacity-0 max-h-0 p-0 pointer-events-none' : 'opacity-100 max-h-16'
             }`}>
-              {t('noReleases') || 'Медиатека пуста'}
+              {t('noReleases', isEn ? 'Your library is empty' : 'Медиатека пуста')}
             </div>
           )}
         </ul>
@@ -550,7 +551,7 @@ export const Sidebar = () => {
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Изменить ширину бокового меню"
+        aria-label={isEn ? 'Resize sidebar' : 'Изменить ширину бокового меню'}
         aria-valuemin={COMPACT_WIDTH}
         aria-valuemax={getMaxSidebarWidth()}
         aria-valuenow={sidebarWidth}
@@ -558,7 +559,7 @@ export const Sidebar = () => {
         onPointerDown={handleResizePointerDown}
         onDoubleClick={handleResizeDoubleClick}
         onKeyDown={handleResizeKeyDown}
-        title="Потяните, чтобы изменить ширину (двойной клик — сброс)"
+        title={isEn ? 'Drag to resize (double-click to reset)' : 'Потяните, чтобы изменить ширину (двойной клик — сброс)'}
         className="group absolute top-0 bottom-0 -right-1.5 w-3 z-30 cursor-col-resize touch-none flex items-center justify-center focus:outline-none"
       >
         <div

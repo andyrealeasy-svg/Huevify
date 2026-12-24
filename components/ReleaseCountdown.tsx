@@ -30,6 +30,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
 }) => {
   const { t, appSettings, completeAnnouncementTransition } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
+  const isEn = appSettings?.language === 'English';
 
   const calculateTimeRemaining = (): TimeRemaining => {
     if (!targetDate) {
@@ -94,10 +95,10 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
           className="px-6 py-2.5 rounded-full bg-primary hover:bg-primary-highlight text-black font-extrabold text-sm md:text-base flex items-center gap-2 shadow-lg shadow-primary/25 hover:scale-105 active:scale-95 transition"
         >
           <Play size={18} fill="currentColor" />
-          <span>{t('listen', 'Слушать')}</span>
+          <span>{isEn ? 'Listen' : t('listen', 'Слушать')}</span>
         </button>
         <span className="text-xs text-white/70 font-medium">
-          {t('releaseNowLive', 'Релиз уже доступен!')}
+          {isEn ? 'Release is now live!' : t('releaseNowLive', 'Релиз уже доступен!')}
         </span>
       </div>
     );
@@ -118,7 +119,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
             {time.days}
           </span>
           <span className="text-[11px] md:text-xs text-secondary font-normal mt-1 lowercase">
-            {t('daysShort', 'дней')}
+            {isEn ? 'days' : t('daysShort', 'дней')}
           </span>
         </div>
 
@@ -131,7 +132,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
             {time.hours}
           </span>
           <span className="text-[11px] md:text-xs text-secondary font-normal mt-1 lowercase">
-            {t('hoursShort', 'часов')}
+            {isEn ? 'hours' : t('hoursShort', 'часов')}
           </span>
         </div>
 
@@ -144,7 +145,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
             {time.minutes}
           </span>
           <span className="text-[11px] md:text-xs text-secondary font-normal mt-1 lowercase">
-            {t('minsShort', 'минут')}
+            {isEn ? 'mins' : t('minsShort', 'минут')}
           </span>
         </div>
 
@@ -157,7 +158,7 @@ export const ReleaseCountdown: React.FC<ReleaseCountdownProps> = ({
             {time.seconds}
           </span>
           <span className="text-[11px] md:text-xs text-secondary font-normal mt-1 lowercase">
-            {t('secsShort', 'секунд')}
+            {isEn ? 'secs' : t('secsShort', 'секунд')}
           </span>
         </div>
       </div>

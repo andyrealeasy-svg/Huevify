@@ -98,6 +98,7 @@ export interface User {
   displayName: string;
   avatar?: string; // Base64 or URL
   avatarThumb?: string;
+  createdAt?: string; // ISO string
 }
 
 export interface AppSettings {
@@ -625,3 +626,56 @@ export interface FirstTrack2027Record {
   opened?: boolean; // Whether user has unwrapped the gift reveal at least once
 }
 
+// --- USER ACCOUNT VERIFICATION & STREAMING RESTRICTIONS ---
+
+export type UserVerificationStatus = 'PENDING' | 'IN_REVIEW' | 'APPROVED' | 'REJECTED';
+
+export interface UserListeningHistoryEntry {
+  dateKey: string; // YYYY-MM-DD (UTC+3 / local display key)
+  trackId: string;
+  title: string;
+  artist: string;
+  cover?: string;
+  count: number; // Repeat multiplier per day (e.g. 20 -> ×20)
+}
+
+export interface UserVerificationRequest {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatar?: string;
+  telegramUsername: string;
+  deviceCount: number;
+  accountCreatedAt: string; // ISO string
+  listeningHistory: UserListeningHistoryEntry[];
+  rulesAccepted: boolean;
+  status: UserVerificationStatus;
+  submittedAt: string; // ISO string
+  reviewedAt?: string; // ISO string
+  rejectedAt?: string; // ISO string (7-day reapply cooldown)
+  rejectionReason?: string;
+}
+
+export interface UserStreamRestriction {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  reason: string;
+  durationLabel: string; // e.g. "24 часа", "7 дней", "До 12.01.2027 18:00"
+  restrictedFrom: string; // ISO string
+  restrictedUntil: string; // ISO string
+  isActive: boolean;
+  createdBy?: string;
+  liftedAt?: string;
+}
+
+export interface PublicUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar?: string;
+  avatarThumb?: string;
+  createdAt?: string;
+}

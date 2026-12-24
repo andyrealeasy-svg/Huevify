@@ -19,6 +19,9 @@ import { Library } from './pages/Library.tsx';
 import { Wrapped2026Experience } from './components/wrapped/Wrapped2026Experience.tsx';
 import { SnowfallOverlay } from './components/SnowfallOverlay.tsx';
 import { NewYearWelcomeModal } from './components/NewYearWelcomeModal.tsx';
+import { UserVerificationPromptModal } from './components/UserVerificationPromptModal.tsx';
+import { UserVerificationModal } from './components/UserVerificationModal.tsx';
+import { StreamRestrictionModal } from './components/StreamRestrictionModal.tsx';
 import { XCircle, CheckCircle, ShieldAlert } from './components/Icons.tsx';
 
 interface ErrorBoundaryProps {
@@ -54,14 +57,21 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
 
   render() {
     if (this.state.hasError) {
+      let isEn = false;
+      try {
+        const raw = window.localStorage.getItem('huevify_settings');
+        if (raw && JSON.parse(raw)?.language === 'English') isEn = true;
+      } catch {}
       return (
         <div className="flex flex-col items-center justify-center h-screen w-full bg-black text-white p-6 text-center">
           <div className="w-16 h-16 bg-red-600 rounded-full flex items-center justify-center mb-4 shadow-lg shadow-red-600/30">
              <span className="text-2xl font-bold">!</span>
           </div>
-          <h1 className="text-2xl md:text-3xl font-bold mb-2">Something went wrong.</h1>
+          <h1 className="text-2xl md:text-3xl font-bold mb-2">{isEn ? 'Something went wrong.' : 'Что-то пошло не так.'}</h1>
           <p className="text-secondary text-sm mb-4 max-w-sm">
-            Произошла ошибка при загрузке страницы. Попробуйте перезагрузить приложение.
+            {isEn
+              ? 'An error occurred while loading the page. Please try reloading the app.'
+              : 'Произошла ошибка при загрузке страницы. Попробуйте перезагрузить приложение.'}
           </p>
           {this.state.error && (
             <div className="max-w-md w-full bg-red-950/40 border border-red-800/40 rounded-xl p-3 mb-6 text-left overflow-auto max-h-40 text-xs font-mono text-red-300">
@@ -72,7 +82,7 @@ class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
             onClick={this.handleReset} 
             className="px-6 py-2.5 bg-white text-black font-bold rounded-full hover:scale-105 active:scale-95 transition shadow-lg"
           >
-            Перезагрузить
+            {isEn ? 'Reload' : 'Перезагрузить'}
           </button>
         </div>
       );
@@ -183,6 +193,9 @@ const AppContent = () => {
           <ShareModal />
           <NotificationOverlay />
           <NewYearWelcomeModal />
+          <UserVerificationPromptModal />
+          <UserVerificationModal />
+          <StreamRestrictionModal />
         </div>
     );
 };

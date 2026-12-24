@@ -1,5 +1,6 @@
 import React from 'react';
 import { Sparkles } from '../Icons.tsx';
+import { useStore } from '../../context/StoreContext.tsx';
 
 interface WrappedPlaylistCoverProps {
   topCoverUrl?: string;
@@ -16,6 +17,8 @@ export const WrappedPlaylistCover: React.FC<WrappedPlaylistCoverProps> = ({
   size = 'sm',
   className = '',
 }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const isLarge = size === 'lg';
 
   return (
@@ -113,7 +116,7 @@ export const WrappedPlaylistCover: React.FC<WrappedPlaylistCoverProps> = ({
               </span>
             </div>
             <span className="bg-[#070709]/85 px-1.5 py-0.5 rounded text-[9px] md:text-[10px] font-bold uppercase tracking-[0.14em] text-zinc-100">
-              10 СЕН — 14 ДЕК
+              {isEn ? 'SEP 10 — DEC 14' : '10 СЕН — 14 ДЕК'}
             </span>
           </div>
         </div>

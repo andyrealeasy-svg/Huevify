@@ -30,6 +30,7 @@ export const FullScreenPlayer = () => {
     currentUser, showNotification, tracks, appSettings, setFullScreenLyricsOpen
   } = useStore();
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const isNewYearEnabled = appSettings?.newYearThemeEnabled !== false;
 
@@ -179,7 +180,7 @@ export const FullScreenPlayer = () => {
     if (!currentTrack) return;
     const liked = isLiked(currentTrack.id);
     toggleLike(currentTrack.id);
-    showNotification(liked ? "Удалено из любимых треков" : "Добавлено в любимые треки", "success");
+    showNotification(liked ? (isEn ? 'Removed from liked songs' : 'Удалено из любимых треков') : (isEn ? 'Added to liked songs' : 'Добавлено в любимые треки'), 'success');
     setIsMenuOpen(false);
   };
 
@@ -201,18 +202,18 @@ export const FullScreenPlayer = () => {
       const curPl = userPlaylistsWithTrack.find(p => p.id === (view as any).id);
       if (curPl) {
         removeFromPlaylist(curPl.id, currentTrack.id);
-        showNotification(`Трек удален из плейлиста "${curPl.name}"`, "success");
+        showNotification(isEn ? `Track removed from "${curPl.name}"` : `Трек удален из плейлиста "${curPl.name}"`, 'success');
         setIsMenuOpen(false);
         return;
       }
     }
 
     if (userPlaylistsWithTrack.length === 0) {
-      showNotification("Трек не найден в ваших плейлистах", "info");
+      showNotification(isEn ? 'Track not found in your playlists' : 'Трек не найден в ваших плейлистах', 'info');
       setIsMenuOpen(false);
     } else if (userPlaylistsWithTrack.length === 1) {
       removeFromPlaylist(userPlaylistsWithTrack[0].id, currentTrack.id);
-      showNotification(`Трек удален из плейлиста "${userPlaylistsWithTrack[0].name}"`, "success");
+      showNotification(isEn ? `Track removed from "${userPlaylistsWithTrack[0].name}"` : `Трек удален из плейлиста "${userPlaylistsWithTrack[0].name}"`, 'success');
       setIsMenuOpen(false);
     } else {
       setMenuView('remove_playlist');
@@ -222,7 +223,7 @@ export const FullScreenPlayer = () => {
   const handlePlayNext = () => {
     if (!currentTrack) return;
     playNext(currentTrack);
-    showNotification("Трек будет включен следующим", "success");
+    showNotification(isEn ? 'Track will play next' : 'Трек будет включен следующим', 'success');
     setIsMenuOpen(false);
   };
 
@@ -244,7 +245,7 @@ export const FullScreenPlayer = () => {
       setMobilePlayerOpen(false);
       setView({ type: 'ALBUM', id: fallbackAlbum.id });
     } else {
-      showNotification("Альбом для этого трека не найден", "info");
+      showNotification(isEn ? 'Album not found for this track' : 'Альбом для этого трека не найден', 'info');
     }
   };
 
@@ -270,7 +271,7 @@ export const FullScreenPlayer = () => {
   return (
     <div 
         id="fullscreen-player"
-        className={`fixed inset-0 z-[60] flex flex-col p-5 sm:p-6 transition-transform duration-300 ease-in-out md:hidden overflow-y-auto overscroll-y-contain ${isMobilePlayerOpen ? 'translate-y-0' : 'translate-y-[100%]'}`}
+        className={`fixed inset-0 z-[60] flex flex-col p-5 sm:p-6 transition-transform duration-300 ease-in-out md:hidden overflow-y-auto overflow-x-hidden overscroll-y-contain overscroll-x-none ${isMobilePlayerOpen ? 'translate-y-0' : 'translate-y-[100%]'}`}
         style={{
           background: palette.gradient,
           transition: 'background 0.6s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.3s ease-in-out'
@@ -287,7 +288,7 @@ export const FullScreenPlayer = () => {
       {/* Gentle falling snow on the fullscreen player background */}
       {isMobilePlayerOpen && isNewYearEnabled && <SnowfallOverlay mode="fullscreen" />}
 
-      <div className="relative z-10 flex flex-col min-h-[calc(100vh-48px)] justify-between max-w-md mx-auto w-full">
+      <div className="relative z-10 flex flex-col min-h-[calc(100vh-48px)] justify-between max-w-md mx-auto w-full min-w-0">
         {/* Header */}
         <div className="flex justify-between items-center mb-4">
           <button 
@@ -377,7 +378,7 @@ export const FullScreenPlayer = () => {
         </div>
 
         {/* Progress */}
-        <div className="mb-4">
+        <div className="mb-4 -mx-5 px-5 sm:-mx-6 sm:px-6 overflow-x-clip">
           <div className={`w-full rounded-full relative group ${
             isNewYearEnabled ? 'h-2 bg-white/20 border border-white/10 mb-2.5' : 'h-1 bg-white/20 mb-2'
           }`}>
@@ -434,15 +435,17 @@ export const FullScreenPlayer = () => {
                   </div>
                 </div>
                 {/* Red-and-white striped candy cane thumb driven by GPU translate3d */}
-                <div
-                  ref={thumbTrackRef}
-                  className="pointer-events-none absolute inset-0 z-10 will-change-transform"
-                >
-                  <div
-                    className={`absolute left-0 top-1/2 -translate-x-1/2 -translate-y-[58%] w-7 h-8 transition-transform duration-150 ease-out ${
-                      isSeeking ? 'scale-125 -rotate-6' : 'scale-100 rotate-0'
-                    }`}
-                  >
+                <div className="pointer-events-none absolute -inset-y-6 -inset-x-4 z-10 overflow-hidden">
+                  <div className="relative w-full h-full px-4">
+                    <div
+                      ref={thumbTrackRef}
+                      className="relative w-full h-full will-change-transform"
+                    >
+                      <div
+                        className={`absolute left-0 top-1/2 -translate-x-1/2 -translate-y-[58%] w-7 h-8 transition-transform duration-150 ease-out ${
+                          isSeeking ? 'scale-125 -rotate-6' : 'scale-100 rotate-0'
+                        }`}
+                      >
                     <svg viewBox="0 0 28 36" className="w-full h-full overflow-visible" aria-hidden="true">
                       <defs>
                         <pattern
@@ -484,6 +487,8 @@ export const FullScreenPlayer = () => {
                         />
                       </g>
                     </svg>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </>
@@ -495,15 +500,19 @@ export const FullScreenPlayer = () => {
                     className="h-full w-full bg-white rounded-full will-change-transform"
                   />
                 </div>
-                <div
-                  ref={thumbTrackRef}
-                  className="pointer-events-none absolute inset-0 z-10 will-change-transform"
-                >
-                  <div
-                    className={`absolute left-0 h-3 w-3 bg-white rounded-full top-1/2 -translate-x-1/2 -translate-y-1/2 shadow-md transition-transform duration-150 ${
-                      isSeeking ? 'scale-125' : 'scale-100'
-                    }`}
-                  />
+                <div className="pointer-events-none absolute -inset-y-4 -inset-x-3 z-10 overflow-hidden">
+                  <div className="relative w-full h-full px-3">
+                    <div
+                      ref={thumbTrackRef}
+                      className="relative w-full h-full will-change-transform"
+                    >
+                      <div
+                        className={`absolute left-0 h-3 w-3 bg-white rounded-full top-1/2 -translate-x-1/2 -translate-y-1/2 shadow-md transition-transform duration-150 ${
+                          isSeeking ? 'scale-125' : 'scale-100'
+                        }`}
+                      />
+                    </div>
+                  </div>
                 </div>
               </>
             )}
@@ -610,8 +619,8 @@ export const FullScreenPlayer = () => {
              type="button"
              onClick={toggleMute}
              className="text-white/70 hover:text-white transition focus:outline-none p-1 rounded"
-             title={volume === 0 ? "Включить звук" : `Выключить звук (${Math.round(volume * 100)}%)`}
-             aria-label="Громкость"
+             title={volume === 0 ? (isEn ? 'Unmute' : 'Включить звук') : (isEn ? `Mute (${Math.round(volume * 100)}%)` : `Выключить звук (${Math.round(volume * 100)}%)`)}
+             aria-label={isEn ? 'Volume' : 'Громкость'}
            >
              {volume === 0 ? (
                <VolumeX size={20} />
@@ -623,7 +632,7 @@ export const FullScreenPlayer = () => {
            </button>
            <div 
              className="flex-1 h-1 bg-white/20 rounded-full relative group cursor-pointer"
-             title={`Громкость: ${Math.round(volume * 100)}%`}
+             title={isEn ? `Volume: ${Math.round(volume * 100)}%` : `Громкость: ${Math.round(volume * 100)}%`}
            >
               <input 
                 type="range" 
@@ -632,7 +641,7 @@ export const FullScreenPlayer = () => {
                 step={0.01} 
                 value={volume}
                 onChange={(e) => setVolume(Number(e.target.value))}
-                aria-label="Регулятор громкости"
+                aria-label={isEn ? 'Volume slider' : 'Регулятор громкости'}
                 className="absolute w-full h-full opacity-0 cursor-pointer z-10"
               />
               <div 
@@ -657,7 +666,7 @@ export const FullScreenPlayer = () => {
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2 text-white font-bold text-sm">
               <Mic2 size={16} className="text-zinc-300" />
-              <span>Текст песни</span>
+              <span>{isEn ? 'Lyrics' : 'Текст песни'}</span>
             </div>
             <button
               type="button"
@@ -666,8 +675,8 @@ export const FullScreenPlayer = () => {
                 setFullScreenLyricsOpen(true);
               }}
               className="p-1.5 rounded-full bg-white/10 hover:bg-white/15 active:scale-95 transition text-white"
-              title="Открыть на весь экран"
-              aria-label="Открыть на весь экран"
+              title={isEn ? 'Open full screen' : 'Открыть на весь экран'}
+              aria-label={isEn ? 'Open full screen' : 'Открыть на весь экран'}
             >
               <Maximize2 size={16} />
             </button>
@@ -713,14 +722,14 @@ export const FullScreenPlayer = () => {
               </p>
             ) : (
               <div className="text-xs text-zinc-400 py-6">
-                Текст песни пока не добавлен. Нажмите, чтобы открыть окно текста.
+                {isEn ? 'Lyrics have not been added yet. Tap to open the lyrics view.' : 'Текст песни пока не добавлен. Нажмите, чтобы открыть окно текста.'}
               </div>
             )}
           </div>
 
           {/* Tap hint footer */}
           <div className="mt-3 pt-2.5 border-t border-white/10 flex items-center justify-between text-[11px] text-zinc-400">
-            <span>Нажмите для перехода в полноэкранный режим</span>
+            <span>{isEn ? 'Tap to open full screen' : 'Нажмите для перехода в полноэкранный режим'}</span>
             <Maximize2 size={12} className="text-zinc-400" />
           </div>
         </div>

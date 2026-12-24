@@ -22,6 +22,7 @@ const formatPlays = (plays: number) => {
 
 export const Search = () => {
   const { tracks, playlists, playTrack, isLiked, toggleLike, setView, currentUser, existingArtists, artistAccounts, goToArtist, view, albums, goBack, appSettings, getTrackCover, getAlbumCover, getArtistAvatar, releaseRequests, currentTrack, isPlaying, t, trackPlaysStatus } = useStore();
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const [query, setQuery] = useState("");
   const [selectedGenreYear, setSelectedGenreYear] = useState<string>("all");
@@ -288,7 +289,7 @@ export const Search = () => {
 
     const tracksByYear = sortedYearKeys.map(k => ({
         yearKey: k,
-        yearLabel: k === 'other' ? (t('otherYears') || 'Другие') : k,
+        yearLabel: k === 'other' ? t('otherYears', isEn ? 'Other' : 'Другие') : k,
         tracks: yearMap[k]
     }));
 
@@ -314,7 +315,7 @@ export const Search = () => {
       displayYearGroups,
       flatGenreEntries
     };
-  }, [view, tracks, albums, releaseRequests, appSettings.allowExplicitContent, selectedGenreYear, t]);
+  }, [view, tracks, albums, releaseRequests, appSettings.allowExplicitContent, selectedGenreYear, t, isEn]);
 
   const paginatedGenreEntries = useInfinitePagination(
     genreComputed?.flatGenreEntries || [],
@@ -406,7 +407,7 @@ export const Search = () => {
                                           : 'bg-surface hover:bg-surface-highlight text-white'
                               }`}
                           >
-                              {t('allReleases') || 'Все'}
+                              {t('allReleases', isEn ? 'All' : 'Все')}
                           </button>
                           {tracksByYear.map(g => (
                               <button
@@ -461,7 +462,7 @@ export const Search = () => {
                           })}
                           {paginatedGenreEntries.hasMore && (
                               <div ref={paginatedGenreEntries.sentinelRef} className="py-4 text-center text-xs text-secondary">
-                                  Загрузка треков...
+                                  {isEn ? 'Loading tracks...' : 'Загрузка треков...'}
                               </div>
                           )}
                       </div>
@@ -528,11 +529,11 @@ export const Search = () => {
                                    <div className="flex items-center justify-center gap-1.5 max-w-full">
                                        <span className="font-bold text-center truncate">{artist}</span>
                                        {isVerified ? (
-                                         <span title="Подтвержденный артист" className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
+                                         <span title={isEn ? 'Verified artist' : 'Подтвержденный артист'} className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
                                            <Check size={9.5} strokeWidth={3.5} />
                                          </span>
                                        ) : isRegistered ? (
-                                         <span title="Зарегистрированный артист" className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
+                                         <span title={isEn ? 'Registered artist' : 'Зарегистрированный артист'} className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
                                            <Check size={8} strokeWidth={3} />
                                          </span>
                                        ) : null}
@@ -563,7 +564,7 @@ export const Search = () => {
                  ))}
                  {paginatedTracks.hasMore && (
                      <div ref={paginatedTracks.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                         Загрузка треков...
+                         {isEn ? 'Loading tracks...' : 'Загрузка треков...'}
                      </div>
                  )}
                 </div>
@@ -616,7 +617,7 @@ export const Search = () => {
                    </div>
                    {paginatedAlbums.hasMore && (
                        <div ref={paginatedAlbums.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                           Загрузка альбомов...
+                           {isEn ? 'Loading albums...' : 'Загрузка альбомов...'}
                        </div>
                    )}
                </div>
@@ -673,7 +674,7 @@ export const Search = () => {
                    </div>
                    {paginatedPlaylists.hasMore && (
                        <div ref={paginatedPlaylists.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                           Загрузка плейлистов...
+                           {isEn ? 'Loading playlists...' : 'Загрузка плейлистов...'}
                        </div>
                    )}
                </div>

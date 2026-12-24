@@ -30,7 +30,9 @@ export const Wrapped2026Experience: React.FC = () => {
     pauseMainPlayerForOverlay,
     exitWrapped2026,
     setView,
+    appSettings,
   } = useStore();
+  const isEn = appSettings?.language === 'English';
 
   const [screenIndex, setScreenIndex] = useState(0);
   const [outgoingScreenIndex, setOutgoingScreenIndex] = useState<number | null>(null);
@@ -396,19 +398,21 @@ export const Wrapped2026Experience: React.FC = () => {
             <Disc size={24} className="text-[#D9FF00]" />
           </div>
           <h2 className="font-display text-xl sm:text-2xl font-black uppercase tracking-[-0.03em] text-center bg-gradient-to-b from-white via-zinc-100 to-zinc-400 bg-clip-text text-transparent">
-            Собираем ваш Huevify Wrapped 2026
+            {isEn ? 'Building your Huevify Wrapped 2026' : 'Собираем ваш Huevify Wrapped 2026'}
           </h2>
           <p className="mt-2.5 text-sm text-zinc-300 text-center max-w-sm">
             {isWrapped2026Loading
-              ? 'Анализируем прослушивания за 10 сен — 14 дек 2026 и подбираем главы саундтрека...'
-              : 'Подготавливаем итоги сезона...'}
+              ? (isEn
+                  ? 'Analyzing your plays from Sep 10 — Dec 14, 2026 and crafting soundtrack chapters...'
+                  : 'Анализируем прослушивания за 10 сен — 14 дек 2026 и подбираем главы саундтрека...')
+              : (isEn ? 'Preparing your season recap...' : 'Подготавливаем итоги сезона...')}
           </p>
           <button
             type="button"
             onClick={handleExit}
             className="mt-6 min-h-[44px] px-5 py-2 -rotate-1 hover:rotate-0 bg-[#D9FF00] text-[#070709] shadow-[4px_4px_0_#2563EB] text-xs font-extrabold uppercase tracking-wider transition"
           >
-            Вернуться в Huevify
+            {isEn ? 'Back to Huevify' : 'Вернуться в Huevify'}
           </button>
         </div>
       </div>
@@ -423,6 +427,7 @@ export const Wrapped2026Experience: React.FC = () => {
             summary={wrapped2026Summary}
             top50Playlist={top50Playlist}
             isSavingPlaylist={isSavingPlaylist}
+            isEn={isEn}
             activeSnippet={activeSnippet}
             snippetIndex={safeGalleryIdx}
             totalSnippets={gallerySnippets.length}
@@ -557,7 +562,7 @@ export const Wrapped2026Experience: React.FC = () => {
             <button
               key={idx}
               type="button"
-              aria-label={`Экран ${idx + 1}`}
+              aria-label={isEn ? `Screen ${idx + 1}` : `Экран ${idx + 1}`}
               onClick={() => {
                 if (idx === screenIndex) return;
                 if (idx > 0) unlockAndPlay(wrapped2026Summary.soundtrackSnippets?.[String(idx + 1)] || activeSnippet);
@@ -628,7 +633,7 @@ export const Wrapped2026Experience: React.FC = () => {
                 step={0.05}
                 value={isMuted ? 0 : volume}
                 onChange={e => setVolume(Number(e.target.value))}
-                aria-label="Громкость саундтрека Wrapped"
+                aria-label={isEn ? 'Wrapped soundtrack volume' : 'Громкость саундтрека Wrapped'}
                 className="w-16 accent-[#D9FF00] cursor-pointer"
               />
             </div>
@@ -636,7 +641,7 @@ export const Wrapped2026Experience: React.FC = () => {
             <button
               type="button"
               onClick={toggleMute}
-              aria-label={isMuted ? 'Включить звук' : 'Выключить звук'}
+              aria-label={isMuted ? (isEn ? 'Unmute' : 'Включить звук') : (isEn ? 'Mute' : 'Выключить звук')}
               className="min-h-[38px] min-w-[38px] px-2 bg-[#0D0F14]/90 hover:bg-[#171B24] border border-white/12 rounded-md flex items-center justify-center transition"
             >
               {isMuted ? <VolumeX size={16} className="text-zinc-400" /> : <Volume2 size={16} className="text-[#D9FF00]" />}
@@ -648,14 +653,16 @@ export const Wrapped2026Experience: React.FC = () => {
                 onClick={handleSkip}
                 className="min-h-[38px] px-3 bg-[#0D0F14]/90 hover:bg-[#D9FF00] hover:text-[#070709] border border-white/12 hover:border-[#D9FF00] rounded-md text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider transition"
               >
-                {wrapped2026Summary.completedAt ? 'Галерея' : 'К итогам'}
+                {wrapped2026Summary.completedAt
+                  ? (isEn ? 'Gallery' : 'Галерея')
+                  : (isEn ? 'Skip to recap' : 'К итогам')}
               </button>
             )}
 
             <button
               type="button"
               onClick={handleExit}
-              aria-label="Выйти из Wrapped"
+              aria-label={isEn ? 'Exit Wrapped' : 'Выйти из Wrapped'}
               className="min-h-[38px] min-w-[38px] bg-[#0D0F14]/90 hover:bg-white hover:text-[#070709] border border-white/12 rounded-md flex items-center justify-center transition"
             >
               <X size={17} />

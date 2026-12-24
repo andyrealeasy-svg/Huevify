@@ -20,7 +20,7 @@ export const PlayingVisualizer: React.FC<PlayingVisualizerProps> = ({
   return (
     <div 
       className={`inline-flex items-end justify-center ${heightClass} ${gapClass} ${className} shrink-0 select-none`} 
-      title={isPlaying ? "Играет" : "На паузе"}
+      title={isPlaying ? 'Playing' : 'Paused'}
       aria-hidden="true"
     >
       <span className={`${widthClass} rounded-full ${colorClass} ${isPlaying ? 'animate-eq-1' : 'h-[30%]'}`} />

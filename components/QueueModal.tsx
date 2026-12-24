@@ -27,6 +27,7 @@ export const QueueModal: React.FC = () => {
 
   if (!isQueueOpen) return null;
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const upcomingTracks = getUpcomingTracks();
   const currentCover = currentTrack ? getTrackCover(currentTrack) : '';
@@ -59,10 +60,12 @@ export const QueueModal: React.FC = () => {
             </div>
             <div>
               <h2 className="font-bold text-white text-base leading-tight">
-                {t('queue', 'Очередь воспроизведения')}
+                {t('queue', isEn ? 'Play queue' : 'Очередь воспроизведения')}
               </h2>
               <span className="text-[11px] text-white/60">
-                {isShuffle ? 'Перемешка плейлиста' : `${upcomingTracks.length} треков далее`}
+                {isShuffle
+                  ? (isEn ? 'Playlist shuffle' : 'Перемешка плейлиста')
+                  : (isEn ? `${upcomingTracks.length} tracks next` : `${upcomingTracks.length} треков далее`)}
               </span>
             </div>
           </div>
@@ -76,17 +79,17 @@ export const QueueModal: React.FC = () => {
                   ? 'bg-primary text-black shadow-md shadow-primary/20' 
                   : 'bg-white/10 text-white/80 hover:text-white hover:bg-white/15'
               }`}
-              title={isShuffle ? "Перемешать заново 25 треков" : "Включить перемешку (25 треков)"}
+              title={isShuffle ? (isEn ? 'Reshuffle 25 tracks' : 'Перемешать заново 25 треков') : (isEn ? 'Enable shuffle (25 tracks)' : 'Включить перемешку (25 треков)')}
             >
               {isShuffle ? <RotateCcw size={13} className="animate-spin-slow" /> : <Shuffle size={13} />}
-              <span>{isShuffle ? 'Перемешать' : 'Перемешка'}</span>
+              <span>{isShuffle ? (isEn ? 'Reshuffle' : 'Перемешать') : (isEn ? 'Shuffle' : 'Перемешка')}</span>
             </button>
 
             {/* Close Button */}
             <button 
               onClick={() => setQueueOpen(false)}
               className="text-white/60 hover:text-white p-1 rounded-full shrink-0 transition"
-              aria-label="Закрыть очередь"
+              aria-label={isEn ? 'Close queue' : 'Закрыть очередь'}
             >
               <X size={20} />
             </button>
@@ -101,7 +104,7 @@ export const QueueModal: React.FC = () => {
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-bold uppercase tracking-wider text-primary flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-                Сейчас играет
+                {isEn ? 'Now playing' : 'Сейчас играет'}
               </span>
               {currentTrack && (
                 <span className="text-[11px] text-white/40">
@@ -139,7 +142,7 @@ export const QueueModal: React.FC = () => {
                       {currentTrack.explicit && <ExplicitBadge />}
                     </div>
                     <span className="text-xs text-white/70 truncate mt-0.5">
-                      {currentTrack.artist || 'Неизвестный исполнитель'}
+                      {currentTrack.artist || (isEn ? 'Unknown artist' : 'Неизвестный исполнитель')}
                     </span>
                   </div>
                 </div>
@@ -150,7 +153,7 @@ export const QueueModal: React.FC = () => {
                     togglePlay();
                   }}
                   className="w-9 h-9 rounded-full bg-white text-black flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition shadow-md"
-                  title={isPlaying ? "Пауза" : "Воспроизведение"}
+                  title={isPlaying ? (isEn ? 'Pause' : 'Пауза') : (isEn ? 'Play' : 'Воспроизведение')}
                 >
                   {isPlaying ? (
                     <Pause size={18} fill="currentColor" />
@@ -161,7 +164,7 @@ export const QueueModal: React.FC = () => {
               </div>
             ) : (
               <div className="p-4 rounded-2xl bg-white/5 border border-white/10 text-center text-white/50 text-xs">
-                Нет активного трека
+                {isEn ? 'No active track' : 'Нет активного трека'}
               </div>
             )}
           </div>
@@ -177,16 +180,16 @@ export const QueueModal: React.FC = () => {
                   ? 'bg-[#181820] text-white/80 border border-white/15'
                   : 'bg-[#1f1f26] text-white/80'
               }`}>
-                Далее в очереди ({upcomingTracks.length})
+                {isEn ? `Next up (${upcomingTracks.length})` : `Далее в очереди (${upcomingTracks.length})`}
               </span>
               {upcomingTracks.length > 0 && (
                 <button 
                   onClick={clearQueue}
                   className="text-[11px] text-white/50 hover:text-red-400 transition flex items-center gap-1 bg-[#181820] px-2 py-0.5 rounded-full"
-                  title="Очистить список следующих треков"
+                  title={isEn ? 'Clear upcoming queue' : 'Очистить список следующих треков'}
                 >
                   <Trash2 size={11} />
-                  <span>Очистить</span>
+                  <span>{isEn ? 'Clear' : 'Очистить'}</span>
                 </button>
               )}
             </div>
@@ -201,10 +204,10 @@ export const QueueModal: React.FC = () => {
                 </div>
                 <div className="flex flex-col gap-1">
                   <p className="text-sm font-semibold text-white/80">
-                    Очередь воспроизведения пуста
+                    {isEn ? 'Play queue is empty' : 'Очередь воспроизведения пуста'}
                   </p>
                   <p className="text-xs text-white/50 max-w-xs">
-                    Включите перемешку, чтобы автоматически сгенерировать очередь из 25 треков
+                    {isEn ? 'Turn on shuffle to automatically generate a queue of 25 tracks' : 'Включите перемешку, чтобы автоматически сгенерировать очередь из 25 треков'}
                   </p>
                 </div>
                 <button
@@ -212,7 +215,7 @@ export const QueueModal: React.FC = () => {
                   className="mt-1 flex items-center gap-2 px-4 py-2 bg-primary text-black font-bold text-xs rounded-full hover:scale-105 active:scale-95 transition shadow-lg shadow-primary/20"
                 >
                   <Shuffle size={14} />
-                  <span>Сформировать очередь (25 треков)</span>
+                  <span>{isEn ? 'Generate queue (25 tracks)' : 'Сформировать очередь (25 треков)'}</span>
                 </button>
               </div>
             ) : (
@@ -254,7 +257,7 @@ export const QueueModal: React.FC = () => {
                           {track.explicit && <ExplicitBadge />}
                         </div>
                         <span className="text-xs text-white/60 truncate mt-0.5">
-                          {track.artist || 'Неизвестный исполнитель'}
+                          {track.artist || (isEn ? 'Unknown artist' : 'Неизвестный исполнитель')}
                         </span>
                       </div>
                     </div>
@@ -270,7 +273,7 @@ export const QueueModal: React.FC = () => {
                           removeFromQueue(track.id);
                         }}
                         className="hidden group-hover:flex p-1.5 text-white/40 hover:text-red-400 rounded-full hover:bg-white/10 transition"
-                        title="Удалить из очереди"
+                        title={isEn ? 'Remove from queue' : 'Удалить из очереди'}
                       >
                         <X size={14} />
                       </button>

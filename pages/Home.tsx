@@ -23,6 +23,7 @@ const formatDuration = (seconds: number) => {
 
 export const Home = () => {
   const { albums, setView, tracks, playlists, editorialPlaylists, playTrack, recommendations, dailyMix, recentlyPlayed, recentContexts, currentUser, setProfileModalOpen, appSettings, dailyChart, weeklyChart, goToArtist, likedPlaylistId, getTrackCover, getAlbumCover, getArtistAvatar, getArtistStats, existingArtists, artistAccounts, currentTrack, isPlaying, t } = useStore();
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const HOME_14D_CACHE_KEY = 'huevify_home_plays_14d_v1';
@@ -266,7 +267,7 @@ export const Home = () => {
             type: 'PLAYLIST',
             id: edPl.id,
             title: edPl.name,
-            subtitle: 'Редакция Huevify',
+            subtitle: isEn ? 'Huevify Editorial' : 'Редакция Huevify',
             cover: leadCover,
             playableTracks: edTracks,
             editorialPlaylist: edPl,
@@ -294,7 +295,7 @@ export const Home = () => {
     }
 
     return items;
-  }, [recentContexts, albums, playlists, editorialPlaylists, tracks, getAlbumCover, getTrackCover, getArtistAvatar, t]);
+  }, [recentContexts, albums, playlists, editorialPlaylists, tracks, getAlbumCover, getTrackCover, getArtistAvatar, t, isEn]);
 
   const formatArtistMonthlyPlays = (plays: number, status?: 'loading' | 'ready' | 'error'): string => {
     const isEn = appSettings?.language === 'English';
@@ -565,7 +566,7 @@ export const Home = () => {
         </div>
       ) : editorialPlaylists.length > 0 && (
         <div className="mb-8 animate-appear">
-          <h3 className="text-xl md:text-2xl font-bold mb-4">Плейлисты Huevify</h3>
+          <h3 className="text-xl md:text-2xl font-bold mb-4">{isEn ? 'Huevify Playlists' : 'Плейлисты Huevify'}</h3>
           <div className="flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-3 md:overflow-visible lg:grid-cols-5 md:pb-0 snap-x no-scrollbar">
             {editorialPlaylists.map(edPl => {
               const plTracks = (edPl.trackIds || [])
@@ -602,7 +603,7 @@ export const Home = () => {
                           e.stopPropagation();
                           playTrack(plTracks[0], plTracks, undefined, edPl.id);
                         }}
-                        aria-label={`Слушать ${edPl.name}`}
+                        aria-label={isEn ? `Play ${edPl.name}` : `Слушать ${edPl.name}`}
                         className="absolute bottom-2 right-2 z-20 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
                       >
                         <Play fill="black" size={20} className="text-black ml-1" />
@@ -639,7 +640,7 @@ export const Home = () => {
         ) : previewCharts.length === 0 ? (
             <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
                 <Clock size={16} className="text-primary" />
-                <span>{t('chartCyclePendingDesc') || 'Суточный учёт в процессе. Обновление чарта ежедневно в 21:00 UTC+3.'}</span>
+                <span>{t('chartCyclePendingDesc', isEn ? 'Daily tracking is in progress. The chart updates daily at 21:00 UTC+3.' : 'Суточный учёт в процессе. Обновление чарта ежедневно в 21:00 UTC+3.')}</span>
             </div>
         ) : (
             previewCharts.map((track, idx) => (
@@ -670,7 +671,7 @@ export const Home = () => {
         ) : previewWeeklyCharts.length === 0 ? (
             <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
                 <Clock size={16} className="text-cyan-400" />
-                <span>{t('weeklyChartCyclePendingDesc') || 'Недельный учёт в процессе. Обновление чарта каждый четверг в 21:00 UTC+3.'}</span>
+                <span>{t('weeklyChartCyclePendingDesc', isEn ? 'Weekly tracking is in progress. The chart updates every Thursday at 21:00 UTC+3.' : 'Недельный учёт в процессе. Обновление чарта каждый четверг в 21:00 UTC+3.')}</span>
             </div>
         ) : (
             previewWeeklyCharts.map((track, idx) => (
@@ -746,7 +747,7 @@ export const Home = () => {
       </div>
 
       {/* Top 10 Artists Section */}
-      <h3 className="text-xl md:text-2xl font-bold mb-4 animate-appear">{t('topArtists', 'Топ артистов')}</h3>
+      <h3 className="text-xl md:text-2xl font-bold mb-4 animate-appear">{t('topArtists', isEn ? 'Top Artists' : 'Топ артистов')}</h3>
       <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-5 pb-4 md:pb-0 snap-x no-scrollbar animate-slide-up">
         {isLoading ? (
           Array.from({ length: 5 }).map((_, i) => (
@@ -765,7 +766,7 @@ export const Home = () => {
             </div>
           ))
         ) : topArtists.length === 0 ? (
-          <div className="text-secondary text-sm p-4 bg-surface/40 rounded-lg col-span-full">{t('noResults', 'Нет артистов')}</div>
+          <div className="text-secondary text-sm p-4 bg-surface/40 rounded-lg col-span-full">{t('noResults', isEn ? 'No artists' : 'Нет артистов')}</div>
         ) : (
           topArtists.map((artist, idx) => {
             const targetName = (artist.name || '').trim().toLowerCase();
@@ -816,11 +817,11 @@ export const Home = () => {
                     {artist.name}
                   </h4>
                   {isVerified ? (
-                    <span title="Подтвержденный артист" className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
+                    <span title={isEn ? 'Verified artist' : 'Подтвержденный артист'} className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
                       <Check size={9.5} strokeWidth={3.5} />
                     </span>
                   ) : isRegistered ? (
-                    <span title="Зарегистрированный артист" className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
+                    <span title={isEn ? 'Registered artist' : 'Зарегистрированный артист'} className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
                       <Check size={8} strokeWidth={3} />
                     </span>
                   ) : null}

@@ -99,6 +99,7 @@ export const Player = () => {
     isFullScreenLyricsOpen, toggleFullScreenLyrics
   } = useStore();
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const isNewYearEnabled = appSettings?.newYearThemeEnabled !== false;
   const cover = currentTrack ? getTrackCover(currentTrack) : '';
@@ -153,7 +154,7 @@ export const Player = () => {
           <div className="flex flex-col overflow-hidden min-w-0">
             <span className="text-xs font-bold text-white/90 truncate">Huevify</span>
             <span className="text-[11px] text-secondary truncate mt-0.5">
-              {t('selectTrackToPlay', 'Выберите трек для прослушивания')}
+              {t('selectTrackToPlay', isEn ? 'Select a track to play' : 'Выберите трек для прослушивания')}
             </span>
           </div>
         </div>
@@ -200,8 +201,8 @@ export const Player = () => {
             type="button"
             onClick={toggleMute}
             className="text-secondary hover:text-white transition focus:outline-none p-1 rounded hover:bg-white/5"
-            title={volume === 0 ? "Включить звук" : `Выключить звук (${Math.round(volume * 100)}%)`}
-            aria-label="Громкость"
+            title={volume === 0 ? (isEn ? 'Unmute' : 'Включить звук') : (isEn ? `Mute (${Math.round(volume * 100)}%)` : `Выключить звук (${Math.round(volume * 100)}%)`)}
+            aria-label={isEn ? 'Volume' : 'Громкость'}
           >
             {volume === 0 ? (
               <VolumeX size={18} />
@@ -213,7 +214,7 @@ export const Player = () => {
           </button>
           <div 
             className="w-24 h-1 bg-surface-highlight rounded-full relative group cursor-pointer"
-            title={`Громкость: ${Math.round(volume * 100)}%`}
+            title={isEn ? `Volume: ${Math.round(volume * 100)}%` : `Громкость: ${Math.round(volume * 100)}%`}
           >
               <input 
                 type="range" 
@@ -222,7 +223,7 @@ export const Player = () => {
                 step={0.01} 
                 value={volume}
                 onChange={(e) => setVolume(Number(e.target.value))}
-                aria-label="Регулятор громкости"
+                aria-label={isEn ? 'Volume slider' : 'Регулятор громкости'}
                 className="absolute w-full h-full opacity-0 cursor-pointer z-10"
               />
               <div 
@@ -290,14 +291,14 @@ export const Player = () => {
         <button 
           onClick={(e) => { e.stopPropagation(); toggleLike(currentTrack.id); }} 
           className={`hidden md:block hover:scale-105 transition mr-2 ${isLiked(currentTrack.id) ? 'text-primary' : 'text-secondary hover:text-white'}`}
-          title={isLiked(currentTrack.id) ? "В любимых" : "Добавить в любимые"}
+          title={isLiked(currentTrack.id) ? (isEn ? 'Liked' : 'В любимых') : (isEn ? 'Add to liked' : 'Добавить в любимые')}
         >
           <Heart size={20} fill={isLiked(currentTrack.id) ? 'currentColor' : 'none'} />
         </button>
         <button 
           onClick={(e) => { e.stopPropagation(); openAddToPlaylist(currentTrack.id); }} 
           className="hidden md:block hover:scale-105 transition text-secondary hover:text-white"
-          title="Добавить в плейлист"
+          title={isEn ? 'Add to playlist' : 'Добавить в плейлист'}
         >
           <Plus size={20} />
         </button>
@@ -308,14 +309,14 @@ export const Player = () => {
         <button 
           onClick={(e) => { e.stopPropagation(); toggleLike(currentTrack.id); }} 
           className={`p-2 transition active:scale-90 ${isLiked(currentTrack.id) ? 'text-primary' : 'text-white/70 hover:text-white'}`}
-          title={isLiked(currentTrack.id) ? "В любимых" : "Добавить в любимые"}
+          title={isLiked(currentTrack.id) ? (isEn ? 'Liked' : 'В любимых') : (isEn ? 'Add to liked' : 'Добавить в любимые')}
         >
           <Heart size={20} fill={isLiked(currentTrack.id) ? 'currentColor' : 'none'} />
         </button>
         <button 
           onClick={(e) => { e.stopPropagation(); togglePlay(); }} 
           className="p-2 text-white hover:text-white/90 active:scale-90 transition flex items-center justify-center"
-          title={isPlaying ? "Пауза" : "Воспроизведение"}
+          title={isPlaying ? (isEn ? 'Pause' : 'Пауза') : (isEn ? 'Play' : 'Воспроизведение')}
         >
           {isPlaying ? (
             <Pause size={22} fill="currentColor" />
@@ -331,29 +332,29 @@ export const Player = () => {
           <button 
              onClick={toggleShuffle}
              className={`transition ${isShuffle ? 'text-primary' : 'text-secondary hover:text-white'}`}
-             title="Перемешать"
+             title={isEn ? 'Shuffle' : 'Перемешать'}
           >
             <Shuffle size={20} />
           </button>
-          <button onClick={prevTrack} className="text-secondary hover:text-white transition" title="Предыдущий трек">
+          <button onClick={prevTrack} className="text-secondary hover:text-white transition" title={isEn ? 'Previous track' : 'Предыдущий трек'}>
             <SkipBack size={24} fill="currentColor" />
           </button>
           
           <button 
             onClick={(e) => { e.stopPropagation(); togglePlay(); }} 
             className="w-8 h-8 bg-white rounded-full flex items-center justify-center hover:scale-105 transition text-black shadow-md"
-            title={isPlaying ? "Пауза" : "Воспроизведение"}
+            title={isPlaying ? (isEn ? 'Pause' : 'Пауза') : (isEn ? 'Play' : 'Воспроизведение')}
           >
             {isPlaying ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" className="ml-0.5" />}
           </button>
 
-          <button onClick={nextTrack} className="text-secondary hover:text-white transition" title="Следующий трек">
+          <button onClick={nextTrack} className="text-secondary hover:text-white transition" title={isEn ? 'Next track' : 'Следующий трек'}>
             <SkipForward size={24} fill="currentColor" />
           </button>
           <button 
             onClick={toggleRepeat} 
             className={`transition relative ${playMode !== PlayMode.OFF ? 'text-primary' : 'text-secondary hover:text-white'}`}
-            title="Повтор"
+            title={isEn ? 'Repeat' : 'Повтор'}
           >
             <Repeat size={20} />
             {playMode === PlayMode.ONE && <span className="absolute text-[8px] font-bold top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-primary">1</span>}
@@ -425,8 +426,8 @@ export const Player = () => {
           type="button"
           onClick={toggleMute}
           className="text-secondary hover:text-white transition focus:outline-none p-1 rounded hover:bg-white/5"
-          title={volume === 0 ? "Включить звук" : `Выключить звук (${Math.round(volume * 100)}%)`}
-          aria-label="Громкость"
+          title={volume === 0 ? (isEn ? 'Unmute' : 'Включить звук') : (isEn ? `Mute (${Math.round(volume * 100)}%)` : `Выключить звук (${Math.round(volume * 100)}%)`)}
+          aria-label={isEn ? 'Volume' : 'Громкость'}
         >
           {volume === 0 ? (
             <VolumeX size={20} />
@@ -438,7 +439,7 @@ export const Player = () => {
         </button>
         <div 
           className="w-24 h-1 bg-surface-highlight rounded-full relative group cursor-pointer mr-2"
-          title={`Громкость: ${Math.round(volume * 100)}%`}
+          title={isEn ? `Volume: ${Math.round(volume * 100)}%` : `Громкость: ${Math.round(volume * 100)}%`}
         >
             <input 
               type="range" 
@@ -447,7 +448,7 @@ export const Player = () => {
               step={0.01} 
               value={volume}
               onChange={(e) => setVolume(Number(e.target.value))}
-              aria-label="Регулятор громкости"
+              aria-label={isEn ? 'Volume slider' : 'Регулятор громкости'}
               className="absolute w-full h-full opacity-0 cursor-pointer z-10"
             />
             <div 
@@ -466,8 +467,8 @@ export const Player = () => {
           className={`transition p-1.5 rounded-full hover:bg-white/10 active:scale-95 ${
             isFullScreenLyricsOpen ? 'text-primary' : 'text-secondary hover:text-white'
           }`}
-          title={isFullScreenLyricsOpen ? "Закрыть текст песни" : "Текст песни"}
-          aria-label="Текст песни"
+          title={isFullScreenLyricsOpen ? (isEn ? 'Close lyrics' : 'Закрыть текст песни') : (isEn ? 'Lyrics' : 'Текст песни')}
+          aria-label={isEn ? 'Lyrics' : 'Текст песни'}
         >
           <Mic2 size={20} />
         </button>
@@ -480,8 +481,8 @@ export const Player = () => {
             setIsTrackMenuOpen(true);
           }}
           className="text-secondary hover:text-white transition p-1.5 rounded-full hover:bg-white/10 active:scale-95"
-          title={t('more', 'Ещё')}
-          aria-label="Параметры трека"
+          title={t('more', isEn ? 'More' : 'Ещё')}
+          aria-label={isEn ? 'Track options' : 'Параметры трека'}
         >
           <MoreHorizontal size={20} />
         </button>

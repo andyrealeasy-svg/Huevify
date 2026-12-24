@@ -842,3 +842,78 @@ BEGIN
         END;
     END LOOP;
 END $$;
+
+-- ==============================================================================
+-- 12. USER ACCOUNT VERIFICATION & STREAMING RESTRICTIONS
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.user_verifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    avatar TEXT,
+    telegram_username TEXT NOT NULL,
+    device_count INT NOT NULL DEFAULT 1 CHECK (device_count >= 1),
+    account_created_at TIMESTAMPTZ NOT NULL,
+    listening_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rules_accepted BOOLEAN NOT NULL DEFAULT TRUE,
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'IN_REVIEW', 'APPROVED', 'REJECTED')),
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reviewed_at TIMESTAMPTZ,
+    rejected_at TIMESTAMPTZ,
+    rejection_reason TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_verifications_user_id ON public.user_verifications (user_id, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_verifications_status ON public.user_verifications (status, submitted_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.user_stream_restrictions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    duration_label TEXT NOT NULL,
+    restricted_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    restricted_until TIMESTAMPTZ NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_by TEXT,
+    lifted_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_stream_restrictions_user_active ON public.user_stream_restrictions (user_id, is_active, restricted_until DESC);
+
+ALTER TABLE public.user_verifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_stream_restrictions ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    DROP POLICY IF EXISTS "Public access user_verifications" ON public.user_verifications;
+    CREATE POLICY "Public access user_verifications" ON public.user_verifications FOR ALL USING (true) WITH CHECK (true);
+
+    DROP POLICY IF EXISTS "Public access user_stream_restrictions" ON public.user_stream_restrictions;
+    CREATE POLICY "Public access user_stream_restrictions" ON public.user_stream_restrictions FOR ALL USING (true) WITH CHECK (true);
+END $$;
+
+DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'user_verifications',
+        'user_stream_restrictions'
+    ]
+    LOOP
+        BEGIN
+            EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', tbl);
+        EXCEPTION WHEN duplicate_object THEN
+            NULL;
+        WHEN undefined_object THEN
+            NULL;
+        END;
+    END LOOP;
+END $$;

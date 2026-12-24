@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
 import { X, LogOut, User as UserIcon, Settings, ChevronRight, ArrowLeft, Camera, Palette, Globe, Zap, Music2, Moon, Play, Mic2, ShieldAlert, Database, CheckCircle, UploadCloud, Trash2, SlidersHorizontal, Activity, Sparkles, Layers } from './Icons.tsx';
+import { ShieldCheck, Clock, XCircle, Ban } from 'lucide-react';
 import { CustomSelect } from './CustomSelect.tsx';
 import { AppSettings, User } from '../types.ts';
 import { compressImage } from '../utils/imageCompressor.ts';
@@ -25,10 +26,20 @@ const COLORS = [
   '#8b5cf6', // Violet
   '#a855f7', // Purple
   '#d946ef', // Fuchsia
+  // Row 3 (New Accent Palette)
+  '#ffffff', // White
+  '#cbd5e1', // Silver
+  '#fde047', // Lemon
+  '#fb7185', // Coral Rose
+  '#f43f5e', // Crimson Berry
+  '#2dd4bf', // Mint Aqua
+  '#818cf8', // Periwinkle
+  '#c084fc', // Pastel Orchid
 ];
 
 export const ProfileModal = () => {
-  const { isProfileModalOpen, setProfileModalOpen, currentUser, logout, updateUserProfile, appSettings, updateSettings, setArtistHubOpen, t, isSupabaseConnected, clearAppCache } = useStore();
+  const { isProfileModalOpen, setProfileModalOpen, currentUser, logout, updateUserProfile, appSettings, updateSettings, setArtistHubOpen, t, isSupabaseConnected, clearAppCache, myUserVerification, myActiveRestriction, setUserVerificationModalOpen, setRestrictionNoticeOpen } = useStore();
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const [view, setView] = useState<ModalView>('MENU');
   const [isStorageReady, setIsStorageReady] = useState<boolean | null>(null);
@@ -124,6 +135,79 @@ export const ProfileModal = () => {
         </div>
 
         <div className="flex flex-col gap-3">
+            {(() => {
+                const vStatus = myUserVerification?.status;
+                const buttonLabel =
+                    vStatus === 'APPROVED'
+                        ? (isEn ? 'Account verified' : 'Аккаунт подтвержден')
+                        : vStatus === 'PENDING' || vStatus === 'IN_REVIEW'
+                        ? (isEn ? 'Awaiting decision' : 'Ожидает решения')
+                        : vStatus === 'REJECTED'
+                        ? (isEn ? 'Verification rejected' : 'Подтверждение отклонено')
+                        : (isEn ? 'Verify account' : 'Подтвердить аккаунт');
+                const iconEl =
+                    vStatus === 'APPROVED' ? (
+                        <ShieldCheck size={20} className="text-primary shrink-0" />
+                    ) : vStatus === 'PENDING' || vStatus === 'IN_REVIEW' ? (
+                        <Clock size={20} className="text-amber-300 shrink-0" />
+                    ) : vStatus === 'REJECTED' ? (
+                        <XCircle size={20} className="text-rose-400 shrink-0" />
+                    ) : (
+                        <ShieldCheck size={20} className="text-secondary group-hover:text-primary transition-colors shrink-0" />
+                    );
+                const textColorClass =
+                    vStatus === 'APPROVED'
+                        ? 'text-primary'
+                        : vStatus === 'PENDING' || vStatus === 'IN_REVIEW'
+                        ? 'text-amber-200'
+                        : vStatus === 'REJECTED'
+                        ? 'text-rose-300'
+                        : 'text-white';
+
+                return (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setProfileModalOpen(false);
+                            setUserVerificationModalOpen(true);
+                        }}
+                        className={`flex items-center justify-between w-full p-4 transition text-left group ${
+                            isLiquidGlass
+                                ? 'max-md:rounded-2xl max-md:bg-white/[0.06] max-md:hover:bg-white/[0.12] max-md:border max-md:border-white/10 md:rounded md:bg-surface-highlight/50 md:hover:bg-surface-highlight'
+                                : 'rounded bg-surface-highlight/50 hover:bg-surface-highlight'
+                        }`}
+                    >
+                        <div className="flex items-center gap-3 min-w-0">
+                            {iconEl}
+                            <span className={`font-bold truncate ${textColorClass}`}>{buttonLabel}</span>
+                        </div>
+                        <ChevronRight size={16} className="text-secondary shrink-0" />
+                    </button>
+                );
+            })()}
+
+            {myActiveRestriction && myActiveRestriction.isActive && new Date(myActiveRestriction.restrictedUntil).getTime() > Date.now() && (
+                <button
+                    type="button"
+                    onClick={() => {
+                        setProfileModalOpen(false);
+                        setRestrictionNoticeOpen(true);
+                    }}
+                    className="w-full p-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/25 text-left transition flex items-start gap-2.5"
+                >
+                    <Ban size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                        <div className="text-xs font-bold text-rose-300">
+                            {isEn ? `Play count restriction (${myActiveRestriction.durationLabel})` : `Ограничение прослушиваний (${myActiveRestriction.durationLabel})`}
+                        </div>
+                        <div className="text-[11px] text-rose-200/80 tabular-nums truncate mt-0.5">
+                            {isEn ? 'until ' : 'до '}
+                            {new Date(myActiveRestriction.restrictedUntil).toLocaleString(isEn ? 'en-US' : 'ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        </div>
+                    </div>
+                </button>
+            )}
+
             <button
                 onClick={() => setView('PROFILE_EDIT')}
                 className={`flex items-center justify-between w-full p-4 transition text-left text-white group ${
@@ -263,7 +347,7 @@ export const ProfileModal = () => {
              <h2 className="text-xl font-bold">{t('appSettings')}</h2>
         </div>
 
-        <div className="flex flex-col gap-6 overflow-y-auto max-h-[60vh] px-1 pr-2">
+        <div className="flex flex-col gap-6 overflow-y-auto huevify-scroll max-h-[60vh] px-1 pr-2">
 
             {/* Accent Color */}
             <div>
@@ -272,14 +356,26 @@ export const ProfileModal = () => {
                     <h3 className="font-bold">{t('accentColor')}</h3>
                 </div>
                 <div className="grid grid-cols-8 gap-2">
-                    {COLORS.map(color => (
-                        <button
-                            key={color}
-                            onClick={() => updateSettings({ accentColor: color })}
-                            className={`w-8 h-8 rounded-full border-2 transition hover:scale-110 ${appSettings.accentColor === color ? 'border-white scale-110' : 'border-transparent'}`}
-                            style={{ backgroundColor: color }}
-                        />
-                    ))}
+                    {COLORS.map(color => {
+                        const isSelected = appSettings.accentColor?.toLowerCase() === color.toLowerCase();
+                        const isWhite = color.toLowerCase() === '#ffffff';
+                        return (
+                            <button
+                                key={color}
+                                type="button"
+                                aria-label={color}
+                                onClick={() => updateSettings({ accentColor: color })}
+                                className={`w-8 h-8 rounded-full border transition hover:scale-110 ${
+                                    isSelected
+                                        ? 'border-transparent ring-2 ring-white ring-offset-2 ring-offset-[#121212] scale-110'
+                                        : isWhite
+                                        ? 'border-white/30'
+                                        : 'border-transparent'
+                                }`}
+                                style={{ backgroundColor: color }}
+                            />
+                        );
+                    })}
                 </div>
             </div>
 
@@ -303,7 +399,7 @@ export const ProfileModal = () => {
             <div>
                 <div className="flex items-center gap-2 mb-3">
                     <Sparkles size={18} className="text-primary" />
-                    <h3 className="font-bold">{t('appearanceStyle') || "Внешний вид и оформление"}</h3>
+                    <h3 className="font-bold">{t('appearanceStyle', isEn ? 'Appearance & Style' : 'Внешний вид и оформление')}</h3>
                 </div>
 
                 <div className="p-3.5 bg-surface-highlight rounded-lg border border-white/5 flex flex-col gap-3">
@@ -314,7 +410,7 @@ export const ProfileModal = () => {
                             </div>
                             <div className="flex flex-col pr-2">
                                 <div className="flex items-center gap-2">
-                                    <span className="font-medium text-sm text-white">{t('liquidGlassNav') || "Жидкое стекло"}</span>
+                                    <span className="font-medium text-sm text-white">{t('liquidGlassNav', isEn ? 'Liquid Glass' : 'Жидкое стекло')}</span>
                                     {appSettings.liquidGlassNav !== false && (
                                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
                                             Liquid Glass
@@ -322,7 +418,7 @@ export const ProfileModal = () => {
                                     )}
                                 </div>
                                 <span className="text-xs text-secondary leading-snug">
-                                    {t('liquidGlassNavDesc') || "Эффект жидкого стекла для нижних кнопок навигации"}
+                                    {t('liquidGlassNavDesc', isEn ? 'Liquid glass effect for bottom navigation buttons' : 'Эффект жидкого стекла для нижних кнопок навигации')}
                                 </span>
                             </div>
                         </div>
@@ -339,9 +435,9 @@ export const ProfileModal = () => {
 
                     {/* Status indicator row */}
                     <div className={`pt-2 border-t border-white/5 flex items-center justify-between text-xs text-secondary transition-opacity duration-200 ${appSettings.liquidGlassNav !== false ? 'opacity-100' : 'opacity-50'}`}>
-                        <span>{t('status') || "Режим"}:</span>
+                        <span>{t('status', isEn ? 'Mode' : 'Режим')}:</span>
                         <span className={`font-semibold ${appSettings.liquidGlassNav !== false ? 'text-primary' : 'text-secondary'}`}>
-                            {appSettings.liquidGlassNav !== false ? (t('liquidGlassStyle') || "Liquid Glass") : (t('classicNav') || "Классический")}
+                            {appSettings.liquidGlassNav !== false ? t('liquidGlassStyle', 'Liquid Glass') : t('classicNav', isEn ? 'Classic' : 'Классический')}
                         </span>
                     </div>
                 </div>
@@ -359,9 +455,9 @@ export const ProfileModal = () => {
                             </svg>
                         </div>
                         <div className="flex flex-col pr-1 min-w-0">
-                            <span className="font-medium text-sm text-white">{t('newYearTheme') || "Новогоднее оформление"}</span>
+                            <span className="font-medium text-sm text-white">{t('newYearTheme', isEn ? 'New Year theme' : 'Новогоднее оформление')}</span>
                             <span className="text-xs text-secondary leading-snug">
-                                {t('newYearThemeDesc') || "Снег и праздничный декор на плеере"}
+                                {t('newYearThemeDesc', isEn ? 'Snowfall and festive accents on the player' : 'Снег и праздничный декор на плеере')}
                             </span>
                         </div>
                     </div>
@@ -525,41 +621,43 @@ export const ProfileModal = () => {
             <div>
                 <div className="flex items-center gap-2 mb-3">
                     <Database size={18} className="text-primary" />
-                    <h3 className="font-bold">Облачная база данных и хранилище</h3>
+                    <h3 className="font-bold">{isEn ? 'Cloud Database & Storage' : 'Облачная база данных и хранилище'}</h3>
                 </div>
                 <div className="p-3 bg-surface-highlight rounded border border-surface-highlight flex flex-col gap-3">
                     <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                        <span className="text-xs font-semibold uppercase tracking-wider text-secondary">База данных</span>
+                        <span className="text-xs font-semibold uppercase tracking-wider text-secondary">{isEn ? 'Database' : 'База данных'}</span>
                         {isSupabaseConnected ? (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                                Подключено
+                                {isEn ? 'Connected' : 'Подключено'}
                             </span>
                         ) : (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
                                 <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-                                Автономный режим
+                                {isEn ? 'Offline mode' : 'Автономный режим'}
                             </span>
                         )}
                     </div>
 
                     <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                        <span className="text-xs font-semibold uppercase tracking-wider text-secondary">Медиа-хранилище</span>
+                        <span className="text-xs font-semibold uppercase tracking-wider text-secondary">{isEn ? 'Media storage' : 'Медиа-хранилище'}</span>
                         {isStorageReady ? (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                                Активно
+                                {isEn ? 'Active' : 'Активно'}
                             </span>
                         ) : (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
                                 <span className="w-1.5 h-1.5 rounded-full bg-sky-400"></span>
-                                Доступно
+                                {isEn ? 'Available' : 'Доступно'}
                             </span>
                         )}
                     </div>
 
                     <p className="text-xs text-secondary leading-relaxed">
-                        Треки, обложки релизов, плейлистов и аватары безопасно синхронизируются в облачном хранилище.
+                        {isEn
+                          ? 'Tracks, release covers, playlists, and avatars are safely synced in cloud storage.'
+                          : 'Треки, обложки релизов, плейлистов и аватары безопасно синхронизируются в облачном хранилище.'}
                     </p>
                 </div>
             </div>
@@ -568,11 +666,13 @@ export const ProfileModal = () => {
             <div>
                 <div className="flex items-center gap-2 mb-3">
                     <Trash2 size={18} className="text-red-400" />
-                    <h3 className="font-bold">Локальный кэш и хранилище</h3>
+                    <h3 className="font-bold">{isEn ? 'Local Cache & Storage' : 'Локальный кэш и хранилище'}</h3>
                 </div>
                 <div className="p-3 bg-surface-highlight rounded border border-surface-highlight flex flex-col gap-3">
                     <p className="text-xs text-secondary leading-relaxed">
-                        Если в браузере остались устаревшие релизы, треки или тестовые данные из LocalStorage / IndexedDB, нажмите кнопку ниже для полной очистки и обновления из облачного хранилища.
+                        {isEn
+                          ? 'If outdated releases, tracks, or test data remain in LocalStorage / IndexedDB, click below to clear the cache and refresh from cloud storage.'
+                          : 'Если в браузере остались устаревшие релизы, треки или тестовые данные из LocalStorage / IndexedDB, нажмите кнопку ниже для полной очистки и обновления из облачного хранилища.'}
                     </p>
                     <div className="flex flex-col sm:flex-row gap-2 pt-1">
                         <button
@@ -586,13 +686,15 @@ export const ProfileModal = () => {
                             className="flex-1 py-2 px-3 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                         >
                             <Trash2 size={14} />
-                            {isClearing ? "Очистка..." : "Очистить кэш (сохранить вход)"}
+                            {isClearing
+                              ? (isEn ? 'Clearing...' : 'Очистка...')
+                              : (isEn ? 'Clear cache (stay signed in)' : 'Очистить кэш (сохранить вход)')}
                         </button>
                         <button
                             type="button"
                             disabled={isClearing}
                             onClick={async () => {
-                                if (window.confirm("Вы уверены? Это действие очистит весь локальный кэш и выполнит выход из аккаунта.")) {
+                                if (window.confirm(isEn ? 'Are you sure? This will clear all local cache and sign you out.' : 'Вы уверены? Это действие очистит весь локальный кэш и выполнит выход из аккаунта.')) {
                                     setIsClearing(true);
                                     await clearAppCache(false);
                                     setIsClearing(false);
@@ -601,7 +703,7 @@ export const ProfileModal = () => {
                             }}
                             className="py-2 px-3 bg-white/5 hover:bg-white/10 text-secondary hover:text-white border border-white/10 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
                         >
-                            Полный сброс
+                            {isEn ? 'Full reset' : 'Полный сброс'}
                         </button>
                     </div>
                 </div>

@@ -53,8 +53,8 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
     t, appSettings, openShareModal,
     popularMode, setPopularMode, dailyChart, weeklyChart, editorialPlaylists
   } = useStore();
-  const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const isEn = appSettings?.language === 'English';
+  const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const [isAboutArtistModalOpen, setIsAboutArtistModalOpen] = useState(false);
 
@@ -360,7 +360,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                 <Check size={8.5} strokeWidth={3.5} />
                             </span>
                             <span className="text-[10px] sm:text-[11px] font-semibold tracking-wide">
-                                {t('verifiedArtist', 'Подтвержденный артист')}
+                                {t('verifiedArtist', isEn ? 'Verified artist' : 'Подтвержденный артист')}
                             </span>
                         </div>
                     </div>
@@ -371,7 +371,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                 <Check size={8.5} strokeWidth={3} />
                             </span>
                             <span className="text-[10px] sm:text-[11px] font-medium tracking-wide">
-                                {t('registeredArtist', 'Зарегистрированный артист')}
+                                {t('registeredArtist', isEn ? 'Registered artist' : 'Зарегистрированный артист')}
                             </span>
                         </div>
                     </div>
@@ -406,7 +406,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                         onClick={() => openShareModal({
                           type: 'ARTIST',
                           title: artistName,
-                          subtitle: t('artist', 'Артист'),
+                          subtitle: t('artist', isEn ? 'Artist' : 'Артист'),
                           cover: artistPhoto || '',
                           artistName: artistName
                         })}
@@ -415,7 +415,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                             ? 'w-10 h-10 rounded-full bg-white/[0.08] backdrop-blur-xl border border-white/20 text-white hover:bg-white/20 active:scale-90 shadow-[0_4px_16px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)]'
                             : 'w-10 h-10 rounded-full border border-secondary text-secondary hover:text-white hover:border-white hover:scale-105 active:scale-95'
                         }`}
-                        title="Поделиться в Telegram"
+                        title={isEn ? 'Share on Telegram' : 'Поделиться в Telegram'}
                     >
                         <Share2 size={18} />
                     </button>
@@ -512,7 +512,11 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                         </div>
                                         <div className="font-bold group-hover:underline text-lg truncate">{pick.subtitle}</div>
                                         <div className="text-sm text-secondary">
-                                            {pick.type === 'TRACK' ? 'Трек' : pick.type === 'PLAYLIST' ? 'Плейлист' : (t('latestRelease') || 'Релиз')}
+                                            {pick.type === 'TRACK'
+                                              ? (isEn ? 'Track' : 'Трек')
+                                              : pick.type === 'PLAYLIST'
+                                              ? (isEn ? 'Playlist' : 'Плейлист')
+                                              : t('latestRelease', isEn ? 'Release' : 'Релиз')}
                                         </div>
                                     </div>
                                 </div>
@@ -535,7 +539,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                         ? 'bg-primary text-black shadow-sm font-bold'
                                         : 'text-secondary hover:text-white'
                                 }`}
-                                title="Актуальное (за 2 недели)"
+                                title={isEn ? 'Trending (last 2 weeks)' : 'Актуальное (за 2 недели)'}
                             >
                                 <TrendingUp size={16} />
                             </button>
@@ -546,7 +550,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                         ? 'bg-primary text-black font-bold'
                                         : 'text-secondary hover:text-white'
                                 }`}
-                                title="За всё время"
+                                title={isEn ? 'All time' : 'За всё время'}
                             >
                                 <Disc3 size={16} />
                             </button>
@@ -573,19 +577,19 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                 onClick={() => setView({ type: 'ARTIST_DISCOGRAPHY', id: artistName })}
                                 className="text-xs md:text-sm font-bold text-secondary hover:text-white transition hover:underline"
                             >
-                                {t('seeAllDiscography', 'Показать все')}
+                                {t('seeAllDiscography', isEn ? 'Show all' : 'Показать все')}
                             </button>
                         </div>
 
                         {discographyPreview.length === 0 ? (
-                            <p className="text-secondary text-sm">{t('noReleases', 'Релизов пока нет')}</p>
+                            <p className="text-secondary text-sm">{t('noReleases', isEn ? 'No releases yet' : 'Релизов пока нет')}</p>
                         ) : (
                             <div className="flex flex-col gap-2">
                                 {discographyPreview.map((album, idx) => {
                                     const isUpcoming = !!album.isUpcoming;
                                     const isLatest = !isUpcoming && idx === 0 && latestRelease?.id === album.id;
                                     const playsCount = getAlbumPlays(album);
-                                    const releaseType = album.type === 'EP' ? 'EP' : album.type === 'Single' ? t('single', 'Сингл') : album.type === 'Mixtape' ? 'Микстейп' : t('album', 'Альбом');
+                                    const releaseType = album.type === 'EP' ? 'EP' : album.type === 'Single' ? t('single', isEn ? 'Single' : 'Сингл') : album.type === 'Mixtape' ? (isEn ? 'Mixtape' : 'Микстейп') : t('album', isEn ? 'Album' : 'Альбом');
                                     return (
                                         <div 
                                             key={album.id} 
@@ -616,12 +620,12 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                                                         </span>
                                                         {isUpcoming && (
                                                             <span className="px-1.5 py-0.5 rounded text-[10px] md:text-[11px] font-normal text-secondary bg-white/5 border border-white/10 shrink-0">
-                                                                {t('expectedRelease', 'Ожидаемый релиз')}
+                                                                {t('expectedRelease', isEn ? 'Upcoming release' : 'Ожидаемый релиз')}
                                                             </span>
                                                         )}
                                                     </div>
                                                     <span className="text-xs text-secondary truncate mt-0.5">
-                                                        {album.year || extractReleaseDateParts(album.releaseDate)?.year || ''} • {releaseType} • {album.trackIds.length} {album.trackIds.length === 1 ? t('trackOne', 'трек') : t('tracksCount', 'треков')}
+                                                        {album.year || extractReleaseDateParts(album.releaseDate)?.year || ''} • {releaseType} • {album.trackIds.length} {album.trackIds.length === 1 ? t('trackOne', isEn ? 'track' : 'трек') : t('tracksCount', isEn ? 'tracks' : 'треков')}
                                                     </span>
                                                 </div>
                                             </div>
@@ -666,16 +670,16 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                             <div className="flex items-center gap-4 mb-3">
                                 <div>
                                     <div className="text-3xl font-black text-white leading-none">{globalRankDisplay}</div>
-                                    <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('inTheWorld', 'в мире')}</div>
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('inTheWorld', isEn ? 'in the world' : 'в мире')}</div>
                                 </div>
                                 <div className="h-8 w-px bg-white/20" />
                                 <div>
                                     <div className="text-2xl font-black text-white leading-none">{monthlyPlaysDisplay}</div>
-                                    <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('monthlyPlays', 'прослушиваний за месяц')}</div>
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-300 mt-1">{t('monthlyPlays', isEn ? 'monthly plays' : 'прослушиваний за месяц')}</div>
                                 </div>
                             </div>
                             <p className="text-zinc-200 font-medium line-clamp-3 sm:line-clamp-4 text-sm leading-relaxed drop-shadow-md">
-                                {bio || `Слушайте ${artistName} в Huevify.`}
+                                {bio || (isEn ? `Listen to ${artistName} on Huevify.` : `Слушайте ${artistName} в Huevify.`)}
                             </p>
                         </div>
                     </div>
@@ -711,7 +715,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                   type="button"
                   onClick={() => setIsAboutArtistModalOpen(false)}
                   className="text-zinc-400 hover:text-white p-2 rounded-full hover:bg-white/10 transition shrink-0"
-                  title="Закрыть"
+                  title={isEn ? 'Close' : 'Закрыть'}
                 >
                   <X size={20} />
                 </button>
@@ -735,7 +739,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                       {globalRankDisplay}
                     </span>
                     <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-1">
-                      {t('inTheWorld', 'в мире')}
+                      {t('inTheWorld', isEn ? 'in the world' : 'в мире')}
                     </span>
                   </div>
 
@@ -744,7 +748,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                       {monthlyPlaysDisplay}
                     </span>
                     <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-1">
-                      {t('monthlyPlays', 'прослушиваний за месяц')}
+                      {t('monthlyPlays', isEn ? 'monthly plays' : 'прослушиваний за месяц')}
                     </span>
                   </div>
                 </div>
@@ -757,7 +761,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                         <Check size={10} strokeWidth={3.5} />
                       </span>
                       <span className="text-xs font-bold tracking-wide">
-                        {t('verifiedArtist', 'Подтвержденный артист')}
+                        {t('verifiedArtist', isEn ? 'Verified artist' : 'Подтвержденный артист')}
                       </span>
                     </div>
                   ) : isRegistered ? (
@@ -766,13 +770,13 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                         <Check size={10} strokeWidth={3} />
                       </span>
                       <span className="text-xs font-medium tracking-wide">
-                        {t('registeredArtist', 'Зарегистрированный артист')}
+                        {t('registeredArtist', isEn ? 'Registered artist' : 'Зарегистрированный артист')}
                       </span>
                     </div>
                   ) : null}
 
                   <div className="text-zinc-200 text-sm sm:text-base leading-relaxed whitespace-pre-line">
-                    {bio || `Слушайте ${artistName} в Huevify.`}
+                    {bio || (isEn ? `Listen to ${artistName} on Huevify.` : `Слушайте ${artistName} в Huevify.`)}
                   </div>
                 </div>
               </div>
@@ -786,7 +790,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                       <Check size={10} strokeWidth={3.5} />
                     </span>
                     <span className="text-xs font-bold tracking-wide">
-                      {t('verifiedArtist', 'Подтвержденный артист')}
+                      {t('verifiedArtist', isEn ? 'Verified artist' : 'Подтвержденный артист')}
                     </span>
                   </div>
                 ) : isRegistered ? (
@@ -795,7 +799,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                       <Check size={10} strokeWidth={3} />
                     </span>
                     <span className="text-xs font-medium tracking-wide">
-                      {t('registeredArtist', 'Зарегистрированный артист')}
+                      {t('registeredArtist', isEn ? 'Registered artist' : 'Зарегистрированный артист')}
                     </span>
                   </div>
                 ) : null}
@@ -806,7 +810,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                     {globalRankDisplay}
                   </span>
                   <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-0.5">
-                    {t('inTheWorld', 'в мире')}
+                    {t('inTheWorld', isEn ? 'in the world' : 'в мире')}
                   </span>
                 </div>
 
@@ -816,13 +820,13 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                     {monthlyPlaysDisplay}
                   </span>
                   <span className="text-xs font-semibold uppercase tracking-wider text-secondary mt-0.5">
-                    {t('monthlyPlays', 'прослушиваний за месяц')}
+                    {t('monthlyPlays', isEn ? 'monthly plays' : 'прослушиваний за месяц')}
                   </span>
                 </div>
 
                 {/* 4. Био */}
                 <div className="text-zinc-200 text-sm leading-relaxed whitespace-pre-line pt-2 border-t border-white/10">
-                  {bio || `Слушайте ${artistName} в Huevify.`}
+                  {bio || (isEn ? `Listen to ${artistName} on Huevify.` : `Слушайте ${artistName} в Huevify.`)}
                 </div>
               </div>
 
@@ -830,7 +834,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
               {hasArtistInfoFacts && (
                 <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-4 sm:p-5 flex flex-col gap-4">
                   <h4 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                    Информация об исполнителе
+                    {isEn ? 'Artist info' : 'Информация об исполнителе'}
                   </h4>
 
                   <div className="flex flex-col gap-3.5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
@@ -840,7 +844,9 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <Check size={11} strokeWidth={3.5} />
                         </span>
                         <span>
-                          Согласно требованиям Huevify, {artistName} прошёл(-ла) проверку своего профиля и имеет особые привилегии подтвержденного(-ой) артиста(-ки).
+                          {isEn
+                            ? `In accordance with Huevify requirements, ${artistName} has verified their profile and holds verified artist privileges.`
+                            : `Согласно требованиям Huevify, ${artistName} прошёл(-ла) проверку своего профиля и имеет особые привилегии подтвержденного(-ой) артиста(-ки).`}
                         </span>
                       </div>
                     )}
@@ -851,13 +857,24 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <Music2 size={17} />
                         </span>
                         <span>
-                          {artistDebutYear > 0
-                            ? `${artistName} выпускает музыку с ${artistDebutYear} года, всего есть `
-                            : `У ${artistName} есть `}
-                          {availableReleasesCount} {pluralizeRu(availableReleasesCount, 'релиз', 'релиза', 'релизов')},{' '}
-                          {availableReleasesCount % 10 === 1 && availableReleasesCount % 100 !== 11
-                            ? 'который доступен'
-                            : 'которые доступны'} для прослушивания в Huevify.
+                          {isEn ? (
+                            <>
+                              {artistDebutYear > 0
+                                ? `${artistName} has been releasing music since ${artistDebutYear}, with `
+                                : `${artistName} has `}
+                              {availableReleasesCount} {availableReleasesCount === 1 ? 'release' : 'releases'} available to stream on Huevify.
+                            </>
+                          ) : (
+                            <>
+                              {artistDebutYear > 0
+                                ? `${artistName} выпускает музыку с ${artistDebutYear} года, всего есть `
+                                : `У ${artistName} есть `}
+                              {availableReleasesCount} {pluralizeRu(availableReleasesCount, 'релиз', 'релиза', 'релизов')},{' '}
+                              {availableReleasesCount % 10 === 1 && availableReleasesCount % 100 !== 11
+                                ? 'который доступен'
+                                : 'которые доступны'} для прослушивания в Huevify.
+                            </>
+                          )}
                         </span>
                       </div>
                     )}
@@ -868,11 +885,19 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <BarChart2 size={17} />
                         </span>
                         <span>
-                          На данный момент в Huevify Daily Top 25{' '}
-                          {dailyTop25TracksCount % 10 >= 2 && dailyTop25TracksCount % 10 <= 4 && (dailyTop25TracksCount % 100 < 10 || dailyTop25TracksCount % 100 >= 20)
-                            ? 'находятся'
-                            : 'находится'}{' '}
-                          {dailyTop25TracksCount} {pluralizeRu(dailyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                          {isEn ? (
+                            <>
+                              Currently, {dailyTop25TracksCount} {dailyTop25TracksCount === 1 ? 'track is' : 'tracks are'} featured in Huevify Daily Top 25.
+                            </>
+                          ) : (
+                            <>
+                              На данный момент в Huevify Daily Top 25{' '}
+                              {dailyTop25TracksCount % 10 >= 2 && dailyTop25TracksCount % 10 <= 4 && (dailyTop25TracksCount % 100 < 10 || dailyTop25TracksCount % 100 >= 20)
+                                ? 'находятся'
+                                : 'находится'}{' '}
+                              {dailyTop25TracksCount} {pluralizeRu(dailyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                            </>
+                          )}
                         </span>
                       </div>
                     )}
@@ -883,11 +908,19 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <BarChart2 size={17} />
                         </span>
                         <span>
-                          На данный момент в Huevify Weekly Top 25{' '}
-                          {weeklyTop25TracksCount % 10 >= 2 && weeklyTop25TracksCount % 10 <= 4 && (weeklyTop25TracksCount % 100 < 10 || weeklyTop25TracksCount % 100 >= 20)
-                            ? 'находятся'
-                            : 'находится'}{' '}
-                          {weeklyTop25TracksCount} {pluralizeRu(weeklyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                          {isEn ? (
+                            <>
+                              Currently, {weeklyTop25TracksCount} {weeklyTop25TracksCount === 1 ? 'track is' : 'tracks are'} featured in Huevify Weekly Top 25.
+                            </>
+                          ) : (
+                            <>
+                              На данный момент в Huevify Weekly Top 25{' '}
+                              {weeklyTop25TracksCount % 10 >= 2 && weeklyTop25TracksCount % 10 <= 4 && (weeklyTop25TracksCount % 100 < 10 || weeklyTop25TracksCount % 100 >= 20)
+                                ? 'находятся'
+                                : 'находится'}{' '}
+                              {weeklyTop25TracksCount} {pluralizeRu(weeklyTop25TracksCount, 'трек', 'трека', 'треков')} артиста(-ки).
+                            </>
+                          )}
                         </span>
                       </div>
                     )}
@@ -898,11 +931,19 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <ListMusic size={17} />
                         </span>
                         <span>
-                          Музыка артиста(-ки) представлена{' '}
-                          {featuredEditorialPlaylists.length === 1
-                            ? 'в редакционном плейлисте Huevify'
-                            : 'в редакционных плейлистах Huevify'}
-                          : {featuredEditorialPlaylists.map(p => p.name).join(', ')}.
+                          {isEn ? (
+                            <>
+                              Featured in Huevify editorial {featuredEditorialPlaylists.length === 1 ? 'playlist' : 'playlists'}: {featuredEditorialPlaylists.map(p => p.name).join(', ')}.
+                            </>
+                          ) : (
+                            <>
+                              Музыка артиста(-ки) представлена{' '}
+                              {featuredEditorialPlaylists.length === 1
+                                ? 'в редакционном плейлисте Huevify'
+                                : 'в редакционных плейлистах Huevify'}
+                              : {featuredEditorialPlaylists.map(p => p.name).join(', ')}.
+                            </>
+                          )}
                         </span>
                       </div>
                     )}
@@ -913,7 +954,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                           <Check size={11} strokeWidth={3} />
                         </span>
                         <span>
-                          Профиль подтвержден в Huevify For Artists.
+                          {isEn ? 'Profile verified in Huevify For Artists.' : 'Профиль подтвержден в Huevify For Artists.'}
                         </span>
                       </div>
                     )}
@@ -939,6 +980,7 @@ export const Library = () => {
     wrapped2026Summary, loadOrComputeWrapped2026, trackPlaysStatus
   } = useStore();
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
+  const isEn = appSettings?.language === 'English';
 
   useEffect(() => {
     if (
@@ -1287,9 +1329,9 @@ export const Library = () => {
                        <div className="w-12 h-12 rounded-full bg-surface-highlight flex items-center justify-center text-primary">
                            <Clock size={24} />
                        </div>
-                       <h3 className="text-lg font-semibold text-white">{t('chartCyclePendingTitle') || 'Суточный учёт в процессе'}</h3>
+                       <h3 className="text-lg font-semibold text-white">{t('chartCyclePendingTitle', isEn ? 'Daily tracking in progress' : 'Суточный учёт в процессе')}</h3>
                        <p className="text-sm text-secondary max-w-md">
-                           {t('chartCyclePendingDesc') || 'Прослушивания за текущие сутки фиксируются. Обновление и публикация Top 25 происходят каждый день ровно в 21:00 UTC+3.'}
+                           {t('chartCyclePendingDesc', isEn ? 'Plays for today are being recorded. Top 25 updates daily at 21:00 UTC+3.' : 'Прослушивания за текущие сутки фиксируются. Обновление и публикация Top 25 происходят каждый день ровно в 21:00 UTC+3.')}
                        </p>
                    </div>
                ) : (
@@ -1336,9 +1378,9 @@ export const Library = () => {
                        <div className="w-12 h-12 rounded-full bg-surface-highlight flex items-center justify-center text-cyan-400">
                            <Clock size={24} />
                        </div>
-                       <h3 className="text-lg font-semibold text-white">{t('weeklyChartCyclePendingTitle') || 'Недельный учёт в процессе'}</h3>
+                       <h3 className="text-lg font-semibold text-white">{t('weeklyChartCyclePendingTitle', isEn ? 'Weekly tracking in progress' : 'Недельный учёт в процессе')}</h3>
                        <p className="text-sm text-secondary max-w-md">
-                           {t('weeklyChartCyclePendingDesc') || 'Прослушивания за текущую неделю фиксируются. Обновление Huevify Weekly Top 25 происходит каждый четверг в 21:00 UTC+3.'}
+                           {t('weeklyChartCyclePendingDesc', isEn ? 'Plays for this week are being recorded. Huevify Weekly Top 25 updates every Thursday at 21:00 UTC+3.' : 'Прослушивания за текущую неделю фиксируются. Обновление Huevify Weekly Top 25 происходит каждый четверг в 21:00 UTC+3.')}
                        </p>
                    </div>
                ) : (
@@ -1420,7 +1462,7 @@ export const Library = () => {
          isSystem = true;
          creatorName = 'Huevify';
          creatorAvatar = HUEVIFY_LOGO_URL;
-         releaseType = 'Редакционный плейлист';
+         releaseType = isEn ? 'Editorial Playlist' : 'Редакционный плейлист';
          expectedTrackCount = activeEditorialPlaylist.trackIds.length;
          items = activeEditorialPlaylist.trackIds
            .map((tid: string) => tracks.find(t => t && t.id === tid))
@@ -1429,7 +1471,7 @@ export const Library = () => {
          if (items.length > 0) {
            cover = (items[0].artist ? getArtistAvatar(items[0].artist) : undefined) || getTrackCover(items[0]);
          }
-         subtitle = `Редакция Huevify • ${items.length} ${t('songs')}`;
+         subtitle = `${isEn ? 'Huevify Editorial' : 'Редакция Huevify'} • ${items.length} ${t('songs')}`;
       } else {
           let pl: any = undefined;
           if (isLikedSongs) {
@@ -1459,7 +1501,7 @@ export const Library = () => {
                  </div>
              );
           }
-          title = pl.name || 'Плейлист';
+          title = pl.name || (isEn ? 'Playlist' : 'Плейлист');
           subtitle = `${t('playlist')} • ${(pl.tracks || []).length} ${t('songs')}`;
           description = pl.description || "";
           isSystem = !!pl.isSystem;
@@ -1493,7 +1535,7 @@ export const Library = () => {
           </div>
         );
       }
-      title = alb.title || 'Релиз';
+      title = alb.title || (isEn ? 'Release' : 'Релиз');
       currentAlbumObj = alb;
       
       allAlbumArtists = [alb.artist, ...(alb.mainArtists || [])].filter(Boolean);
@@ -1698,7 +1740,7 @@ export const Library = () => {
             {currentAlbumObj?.isUpcoming ? (
               <div className="flex flex-col gap-2 w-full md:w-auto animate-appear items-center md:items-start">
                 <span className="text-xs md:text-sm font-bold text-white/80 uppercase tracking-wider">
-                  {currentAlbumObj.type === 'EP' ? 'Мини-альбом' : currentAlbumObj.type === 'Mixtape' ? 'Микстейп' : t('album', 'Альбом')}
+                  {currentAlbumObj.type === 'EP' ? (isEn ? 'EP' : 'Мини-альбом') : currentAlbumObj.type === 'Mixtape' ? (isEn ? 'Mixtape' : 'Микстейп') : t('album', isEn ? 'Album' : 'Альбом')}
                 </span>
                 <h1 className="text-3xl md:text-6xl lg:text-7xl font-black tracking-tight leading-tight line-clamp-2 text-white">
                   {title}
@@ -1722,7 +1764,7 @@ export const Library = () => {
                       </span>
                       <span className="text-secondary">•</span>
                       <span className="text-white/80">
-                        Дата релиза: {formatReleaseDateDisplay(currentAlbumObj.releaseDate)}
+                        {isEn ? 'Release date: ' : 'Дата релиза: '}{formatReleaseDateDisplay(currentAlbumObj.releaseDate)}
                       </span>
                     </div>
                   );
@@ -1829,10 +1871,10 @@ export const Library = () => {
                     className="px-8 py-3 rounded-full bg-primary hover:bg-primary-highlight text-black font-extrabold text-base flex items-center gap-2.5 transition shadow-lg hover:scale-105 active:scale-95 shadow-primary/25 select-none"
                   >
                     <Play size={22} fill="currentColor" />
-                    <span>{t('listen', 'Слушать')}</span>
+                    <span>{t('listen', isEn ? 'Listen' : 'Слушать')}</span>
                   </button>
                   <span className="text-sm font-semibold text-white/80">
-                    Релиз доступен к прослушиванию!
+                    {isEn ? 'Release is now available!' : 'Релиз доступен к прослушиванию!'}
                   </span>
                 </div>
               );
@@ -1843,7 +1885,7 @@ export const Library = () => {
                 <button 
                   onClick={() => {
                     toggleAlbumLike(id);
-                    showNotification(isAlbumLiked(id) ? 'Удалено из медиатеки' : 'Релиз предварительно сохранен в медиатеку', 'success');
+                    showNotification(isAlbumLiked(id) ? (isEn ? 'Removed from library' : 'Удалено из медиатеки') : (isEn ? 'Release pre-saved to library' : 'Релиз предварительно сохранен в медиатеку'), 'success');
                   }}
                   className={`px-6 py-2.5 rounded-full font-bold text-sm flex items-center gap-2 transition select-none ${
                     isAlbumLiked(id)
@@ -1853,11 +1895,11 @@ export const Library = () => {
                 >
                   {isAlbumLiked(id) ? (
                     <>
-                      <span>Предварительно сохранено</span>
+                      <span>{isEn ? 'Pre-saved' : 'Предварительно сохранено'}</span>
                       <Check size={16} className="text-white stroke-[2.5]" />
                     </>
                   ) : (
-                    <span>Предварительно сохранить</span>
+                    <span>{isEn ? 'Pre-save' : 'Предварительно сохранить'}</span>
                   )}
                 </button>
 
@@ -1875,10 +1917,10 @@ export const Library = () => {
                       ? 'bg-white/[0.08] backdrop-blur-xl border border-white/20 text-white hover:bg-white/15 active:scale-95'
                       : 'border border-secondary text-white hover:border-white hover:scale-105 active:scale-95'
                   }`}
-                  title="Поделиться в Telegram"
+                  title={isEn ? 'Share on Telegram' : 'Поделиться в Telegram'}
                 >
                   <Share2 size={16} />
-                  <span>Поделиться</span>
+                  <span>{isEn ? 'Share' : 'Поделиться'}</span>
                 </button>
               </div>
             );
@@ -1919,7 +1961,7 @@ export const Library = () => {
                         ? 'max-md:w-11 max-md:h-11 max-md:rounded-full max-md:bg-white/[0.08] max-md:backdrop-blur-xl max-md:border max-md:border-white/15 max-md:flex max-md:items-center max-md:justify-center max-md:active:scale-90 md:hover:scale-105'
                         : 'hover:scale-105'
                     }`} 
-                    title={isAlbumLiked(id) ? 'Удалить из медиатеки' : 'Сохранить в медиатеку'}
+                    title={isAlbumLiked(id) ? (isEn ? 'Remove from library' : 'Удалить из медиатеки') : (isEn ? 'Save to library' : 'Сохранить в медиатеку')}
                  >
                     <Heart size={isLiquidGlass ? 24 : 32} fill={isAlbumLiked(id) ? 'currentColor' : 'none'} className={isAlbumLiked(id) ? 'text-primary' : 'text-secondary hover:text-white'} />
                  </button>
@@ -1938,7 +1980,7 @@ export const Library = () => {
                         ? 'max-md:w-11 max-md:h-11 max-md:rounded-full max-md:bg-white/[0.08] max-md:backdrop-blur-xl max-md:border max-md:border-white/15 max-md:text-secondary max-md:hover:text-white max-md:active:scale-90 md:hover:scale-105'
                         : 'text-secondary hover:text-white hover:scale-105'
                     }`} 
-                    title="Поделиться в Telegram"
+                    title={isEn ? 'Share on Telegram' : 'Поделиться в Telegram'}
                  >
                     <Share2 size={isLiquidGlass ? 22 : 28} />
                  </button>
@@ -1996,14 +2038,14 @@ export const Library = () => {
         <div className="px-4 md:px-8 animate-slide-up relative z-10">
            {currentAlbumObj?.isUpcoming && (
               <h2 className="text-xl md:text-2xl font-bold mb-4 text-white">
-                {t('tracklistPreview', 'Предпросмотр списка треков')}
+                {t('tracklistPreview', isEn ? 'Tracklist preview' : 'Предпросмотр списка треков')}
               </h2>
            )}
            <div className="hidden md:grid grid-cols-[28px_minmax(0,4fr)_minmax(0,2fr)_minmax(0,1fr)_auto] gap-4 px-4 py-2 border-b border-surface-highlight text-secondary text-sm mb-3">
              <span className="text-center font-mono">#</span>
              <span>{t('trackTitle')}</span>
-             <span>{isWrapped2026Playlist ? 'Ваши прослушивания' : t('plays')}</span>
-             <span className="text-right">{t('duration', 'Длительность')}</span>
+             <span>{isWrapped2026Playlist ? (isEn ? 'Your plays' : 'Ваши прослушивания') : t('plays')}</span>
+             <span className="text-right">{t('duration', isEn ? 'Duration' : 'Длительность')}</span>
              <span className="w-16"></span>
            </div>
            
@@ -2078,12 +2120,12 @@ export const Library = () => {
                     <button 
                       onClick={() => setCoverPickerOpen(false)} 
                       className="absolute top-4 right-4 text-zinc-400 hover:text-white p-2 rounded-full hover:bg-white/10 transition"
-                      title="Закрыть"
+                      title={isEn ? 'Close' : 'Закрыть'}
                     >
                       <X size={20}/>
                     </button>
                     <h2 className="text-xl font-bold text-white mb-1 tracking-tight">{t('chooseCover')}</h2>
-                    <p className="text-xs text-secondary mb-4">Выберите предпочитаемую альтернативную обложку для этого релиза.</p>
+                    <p className="text-xs text-secondary mb-4">{isEn ? 'Choose your preferred alternate cover for this release.' : 'Выберите предпочитаемую альтернативную обложку для этого релиза.'}</p>
                     
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5 max-h-[60vh] overflow-y-auto pr-1 scrollbar-thin">
                         {(currentAlbumObj.covers || []).map((c: string, idx: number) => (

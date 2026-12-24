@@ -12,7 +12,7 @@ interface DailyMixCoverProps {
 export const DailyMixCover: React.FC<DailyMixCoverProps> = ({
   artistName = '',
   avatarUrl = '',
-  title = 'Микс дня',
+  title = 'Daily Mix',
   size = 'sm',
   className = '',
 }) => {

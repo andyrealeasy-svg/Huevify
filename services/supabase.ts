@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, WeeklyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest, Wrapped2026Summary, WrappedSoundtrackSnippet, EditorialPlaylist, EditorialPlaylistSubmission } from '../types';
+import { ReleaseRequest, ProfileEditRequest, ArtistAccount, User, Playlist, DailyChartTrack, WeeklyChartTrack, ModeratorAccount, ReleaseDraft, LyricsLine, TrackLyricsRecord, ArtistVerificationRequest, Wrapped2026Summary, WrappedSoundtrackSnippet, EditorialPlaylist, EditorialPlaylistSubmission, UserVerificationRequest, UserVerificationStatus, UserStreamRestriction, PublicUserSummary } from '../types';
 import { FilebaseService } from './filebase';
 import { StorageService } from './storage';
 import { WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO } from '../utils/wrapped2026';
@@ -1788,7 +1788,7 @@ return null;
     }
   },
 
-  async recordPlayLog(trackId: string, userId: string = 'anonymous', playsCount: number = 1, currentBasePlays?: number): Promise<number | null> {
+  async recordPlayLog(trackId: string, userId: string = 'anonymous', playsCount: number = 1, currentBasePlays?: number, zeroPlays: boolean = false): Promise<number | null> {
     if (!supabase) return null;
     try {
       // Calculate current 21:00 UTC+3 (18:00 UTC) cycle start timestamp
@@ -1829,8 +1829,12 @@ return null;
 
       const logId = `log_${nowMs}_${Math.random().toString(36).substring(2, 7)}`;
      
-      // Use provided playsCount (multiplier 100..10000) or generate default multiplier
-      const actualIncrement = playsCount && playsCount > 1 ? playsCount : Math.floor(Math.random() * (10000 - 100 + 1)) + 100;
+      // Explicitly allow plays = 0 for unverified or restricted users without triggering multiplier fallback
+      const isZeroPlay = zeroPlays || playsCount === 0;
+      const actualIncrement = isZeroPlay
+        ? 0
+        : (playsCount && playsCount > 1 ? playsCount : Math.floor(Math.random() * (10000 - 100 + 1)) + 100);
+
       const { error: logErr } = await supabase.from('track_play_logs').insert([{
         id: logId,
         track_id: trackId,
@@ -1841,6 +1845,10 @@ return null;
 
       if (logErr) {
         console.warn('Supabase recordPlayLog insert error:', logErr.message);
+      }
+
+      if (isZeroPlay) {
+        return null;
       }
 
       // 2. Increment total plays in track_plays table by actualIncrement
@@ -2352,7 +2360,9 @@ return null;
           .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_edit_requests' }, () => onUpdate('profile_edit_requests'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'artist_verification_requests' }, () => onUpdate('artist_verification_requests'))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlists' }, () => onUpdate('editorial_playlists'))
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlist_submissions' }, () => onUpdate('editorial_playlist_submissions'));
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'editorial_playlist_submissions' }, () => onUpdate('editorial_playlist_submissions'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'user_verifications' }, () => onUpdate('user_verifications'))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'user_stream_restrictions' }, () => onUpdate('user_stream_restrictions'));
       } else if (options.artistId) {
         const aid = options.artistId;
         channel
@@ -3944,6 +3954,325 @@ return null;
     } catch (e) {
       console.warn('Supabase markEditorialSubmissionsSeen failed:', e);
       return false;
+    }
+  },
+
+  // --- USER ACCOUNT VERIFICATION & STREAMING RESTRICTIONS ---
+  async fetchUserCreatedAt(userId: string): Promise<string | null> {
+    if (!supabase || !userId) return null;
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('created_at')
+        .eq('id', userId)
+        .maybeSingle();
+      if (error || !data?.created_at) return null;
+      return String(data.created_at);
+    } catch {
+      return null;
+    }
+  },
+
+  async fetchUsersDirectory(): Promise<PublicUserSummary[] | null> {
+    if (!supabase) return null;
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('id, username, display_name, avatar, avatar_thumb, created_at')
+        .order('created_at', { ascending: false });
+      if (error) {
+        console.warn('Supabase fetchUsersDirectory error:', error.message);
+        return null;
+      }
+      return (data || []).map((row: any) => ({
+        id: String(row.id),
+        username: String(row.username || ''),
+        displayName: String(row.display_name || row.username || 'Пользователь'),
+        avatar: row.avatar || undefined,
+        avatarThumb: row.avatar_thumb || undefined,
+        createdAt: row.created_at || undefined,
+      }));
+    } catch (e) {
+      console.warn('Supabase fetchUsersDirectory failed:', e);
+      return null;
+    }
+  },
+
+  async fetchUserListeningHistory7DaysRaw(userId: string): Promise<Array<{ trackId: string; createdAt: string }> | null> {
+    if (!supabase || !userId) return null;
+    try {
+      const nowMs = getGlobalNowMs();
+      const sevenDaysAgoISO = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const rows: Array<{ trackId: string; createdAt: string }> = [];
+      const PAGE_SIZE = 1000;
+      let from = 0;
+
+      const candidates = Array.from(new Set([userId, userId.startsWith('user_') ? `user_${userId}` : `user_${userId}`]));
+      while (true) {
+        const { data, error } = await supabase
+          .from('track_play_logs')
+          .select('track_id, created_at')
+          .in('user_id', candidates)
+          .gte('created_at', sevenDaysAgoISO)
+          .order('created_at', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+
+        if (error) {
+          console.warn('Supabase fetchUserListeningHistory7DaysRaw error:', error.message);
+          return null;
+        }
+        const batch = data || [];
+        for (const r of batch) {
+          if (r.track_id && r.created_at) {
+            rows.push({ trackId: String(r.track_id), createdAt: String(r.created_at) });
+          }
+        }
+        if (batch.length < PAGE_SIZE || rows.length >= 5000) break;
+        from += PAGE_SIZE;
+      }
+
+      return rows;
+    } catch (e) {
+      console.warn('Supabase fetchUserListeningHistory7DaysRaw failed:', e);
+      return null;
+    }
+  },
+
+  async fetchUserVerificationRequests(): Promise<UserVerificationRequest[] | null> {
+    if (!supabase) return null;
+    try {
+      const { data, error } = await supabase
+        .from('user_verifications')
+        .select('id, user_id, username, display_name, avatar, telegram_username, device_count, account_created_at, listening_history, rules_accepted, status, submitted_at, reviewed_at, rejected_at, rejection_reason')
+        .order('submitted_at', { ascending: false });
+      if (error) {
+        return null;
+      }
+      return (data || []).map((row: any) => ({
+        id: String(row.id),
+        userId: String(row.user_id),
+        username: String(row.username || ''),
+        displayName: String(row.display_name || row.username || 'Пользователь'),
+        avatar: row.avatar || undefined,
+        telegramUsername: String(row.telegram_username || ''),
+        deviceCount: Math.max(1, Number(row.device_count) || 1),
+        accountCreatedAt: String(row.account_created_at || row.submitted_at),
+        listeningHistory: Array.isArray(row.listening_history) ? row.listening_history : [],
+        rulesAccepted: Boolean(row.rules_accepted),
+        status: (row.status || 'PENDING') as UserVerificationStatus,
+        submittedAt: String(row.submitted_at),
+        reviewedAt: row.reviewed_at || undefined,
+        rejectedAt: row.rejected_at || undefined,
+        rejectionReason: row.rejection_reason || undefined,
+      }));
+    } catch (e) {
+      console.warn('Supabase fetchUserVerificationRequests failed:', e);
+      return null;
+    }
+  },
+
+  async fetchMyUserVerification(userId: string): Promise<UserVerificationRequest | null | undefined> {
+    if (!supabase || !userId) return undefined;
+    try {
+      const { data, error } = await supabase
+        .from('user_verifications')
+        .select('id, user_id, username, display_name, avatar, telegram_username, device_count, account_created_at, listening_history, rules_accepted, status, submitted_at, reviewed_at, rejected_at, rejection_reason')
+        .eq('user_id', userId)
+        .order('submitted_at', { ascending: false })
+        .limit(1);
+      if (error) {
+        return undefined; // Table missing or network error -> keep fallback cache
+      }
+      const row = data && data[0];
+      if (!row) return null;
+      return {
+        id: String(row.id),
+        userId: String(row.user_id),
+        username: String(row.username || ''),
+        displayName: String(row.display_name || row.username || 'Пользователь'),
+        avatar: row.avatar || undefined,
+        telegramUsername: String(row.telegram_username || ''),
+        deviceCount: Math.max(1, Number(row.device_count) || 1),
+        accountCreatedAt: String(row.account_created_at || row.submitted_at),
+        listeningHistory: Array.isArray(row.listening_history) ? row.listening_history : [],
+        rulesAccepted: Boolean(row.rules_accepted),
+        status: (row.status || 'PENDING') as UserVerificationStatus,
+        submittedAt: String(row.submitted_at),
+        reviewedAt: row.reviewed_at || undefined,
+        rejectedAt: row.rejected_at || undefined,
+        rejectionReason: row.rejection_reason || undefined,
+      };
+    } catch (e) {
+      console.warn('Supabase fetchMyUserVerification failed:', e);
+      return undefined;
+    }
+  },
+
+  async saveUserVerificationRequest(req: UserVerificationRequest): Promise<boolean> {
+    if (!supabase) return false;
+    try {
+      const row = {
+        id: req.id,
+        user_id: req.userId,
+        username: req.username,
+        display_name: req.displayName,
+        avatar: req.avatar || null,
+        telegram_username: req.telegramUsername,
+        device_count: Math.max(1, Math.floor(Number(req.deviceCount) || 1)),
+        account_created_at: req.accountCreatedAt,
+        listening_history: Array.isArray(req.listeningHistory) ? req.listeningHistory : [],
+        rules_accepted: Boolean(req.rulesAccepted),
+        status: req.status,
+        submitted_at: req.submittedAt,
+        reviewed_at: req.reviewedAt || null,
+        rejected_at: req.rejectedAt || null,
+        rejection_reason: req.rejectionReason || null,
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await supabase.from('user_verifications').upsert(row, { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase saveUserVerificationRequest error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase saveUserVerificationRequest failed:', e);
+      return false;
+    }
+  },
+
+  async fetchUserStreamRestrictions(): Promise<UserStreamRestriction[] | null> {
+    if (!supabase) return null;
+    try {
+      const { data, error } = await supabase
+        .from('user_stream_restrictions')
+        .select('id, user_id, username, display_name, reason, duration_label, restricted_from, restricted_until, is_active, created_by, lifted_at')
+        .order('restricted_from', { ascending: false });
+      if (error) {
+        return null;
+      }
+      return (data || []).map((row: any) => ({
+        id: String(row.id),
+        userId: String(row.user_id),
+        username: String(row.username || ''),
+        displayName: String(row.display_name || row.username || 'Пользователь'),
+        reason: String(row.reason || ''),
+        durationLabel: String(row.duration_label || ''),
+        restrictedFrom: String(row.restricted_from),
+        restrictedUntil: String(row.restricted_until),
+        isActive: Boolean(row.is_active),
+        createdBy: row.created_by || undefined,
+        liftedAt: row.lifted_at || undefined,
+      }));
+    } catch (e) {
+      console.warn('Supabase fetchUserStreamRestrictions failed:', e);
+      return null;
+    }
+  },
+
+  async fetchActiveUserRestriction(userId: string): Promise<UserStreamRestriction | null | undefined> {
+    if (!supabase || !userId) return undefined;
+    try {
+      const { data, error } = await supabase
+        .from('user_stream_restrictions')
+        .select('id, user_id, username, display_name, reason, duration_label, restricted_from, restricted_until, is_active, created_by, lifted_at')
+        .eq('user_id', userId)
+        .eq('is_active', true)
+        .order('restricted_until', { ascending: false })
+        .limit(5);
+      if (error) {
+        return undefined;
+      }
+      const nowMs = getGlobalNowMs();
+      const active = (data || []).find((row: any) => {
+        const untilMs = new Date(row.restricted_until).getTime();
+        return Number.isFinite(untilMs) && untilMs > nowMs;
+      });
+      if (!active) return null;
+      return {
+        id: String(active.id),
+        userId: String(active.user_id),
+        username: String(active.username || ''),
+        displayName: String(active.display_name || active.username || 'Пользователь'),
+        reason: String(active.reason || ''),
+        durationLabel: String(active.duration_label || ''),
+        restrictedFrom: String(active.restricted_from),
+        restrictedUntil: String(active.restricted_until),
+        isActive: Boolean(active.is_active),
+        createdBy: active.created_by || undefined,
+        liftedAt: active.lifted_at || undefined,
+      };
+    } catch (e) {
+      console.warn('Supabase fetchActiveUserRestriction failed:', e);
+      return undefined;
+    }
+  },
+
+  async saveUserStreamRestriction(restriction: UserStreamRestriction): Promise<boolean> {
+    if (!supabase) return false;
+    try {
+      const row = {
+        id: restriction.id,
+        user_id: restriction.userId,
+        username: restriction.username,
+        display_name: restriction.displayName,
+        reason: restriction.reason,
+        duration_label: restriction.durationLabel,
+        restricted_from: restriction.restrictedFrom,
+        restricted_until: restriction.restrictedUntil,
+        is_active: restriction.isActive,
+        created_by: restriction.createdBy || null,
+        lifted_at: restriction.liftedAt || null,
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await supabase.from('user_stream_restrictions').upsert(row, { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase saveUserStreamRestriction error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase saveUserStreamRestriction failed:', e);
+      return false;
+    }
+  },
+
+  async liftUserStreamRestriction(id: string): Promise<boolean> {
+    if (!supabase || !id) return false;
+    try {
+      const nowISO = new Date().toISOString();
+      const { error } = await supabase
+        .from('user_stream_restrictions')
+        .update({ is_active: false, lifted_at: nowISO, updated_at: nowISO })
+        .eq('id', id);
+      if (error) {
+        console.warn('Supabase liftUserStreamRestriction error:', error.message);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      console.warn('Supabase liftUserStreamRestriction failed:', e);
+      return false;
+    }
+  },
+
+  subscribeToUserAccountChanges(
+    userId: string,
+    onUpdate: (table: string) => void
+  ): (() => void) | null {
+    if (!supabase || !userId) return null;
+    try {
+      const channel = supabase
+        .channel(`huevify_user_account_${userId}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'user_verifications', filter: `user_id=eq.${userId}` }, () => onUpdate('user_verifications'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'user_stream_restrictions', filter: `user_id=eq.${userId}` }, () => onUpdate('user_stream_restrictions'))
+        .subscribe();
+      return () => {
+        supabase?.removeChannel(channel);
+      };
+    } catch (e) {
+      console.warn('Failed to subscribe to user account realtime changes:', e);
+      return null;
     }
   }
 };

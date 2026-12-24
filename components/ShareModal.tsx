@@ -16,6 +16,7 @@ export const ShareModal: React.FC = () => {
     appSettings 
   } = useStore();
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const [copied, setCopied] = useState(false);
@@ -32,7 +33,7 @@ export const ShareModal: React.FC = () => {
         title: shareModalData.title || '',
         artist: shareModalData.subtitle || ''
       })
-    : buildArtistShareData(shareModalData?.title || 'Артист');
+    : buildArtistShareData(shareModalData?.title || (isEn ? 'Artist' : 'Артист'));
 
   // Generate the Spotify-style 9:16 Share Card image when modal opens
   useEffect(() => {
@@ -92,7 +93,7 @@ export const ShareModal: React.FC = () => {
             title: shareData.title,
             text: `${shareData.caption}\n${shareData.link}`
           });
-          showNotification('Отправлено через Telegram', 'success');
+          showNotification(isEn ? 'Shared via Telegram' : 'Отправлено через Telegram', 'success');
           return;
         }
       } catch (err: any) {
@@ -107,7 +108,7 @@ export const ShareModal: React.FC = () => {
         await navigator.clipboard.write([
           new ClipboardItem({ 'image/png': cardBlob })
         ]);
-        showNotification('Фото скопировано! Открываем Telegram — вставьте его в чат', 'info');
+        showNotification(isEn ? 'Image copied! Opening Telegram — paste it in chat' : 'Фото скопировано! Открываем Telegram — вставьте его в чат', 'info');
       } catch {
         // Clipboard access might require user gesture or permissions
       }
@@ -115,13 +116,13 @@ export const ShareModal: React.FC = () => {
 
     // 3. Open Telegram share dialogue (link is placed strictly at the end of the text)
     openTelegramShareDialog(shareData.link, shareData.caption);
-    showNotification('Открываем Telegram для отправки сообщения...', 'info');
+    showNotification(isEn ? 'Opening Telegram to share...' : 'Открываем Telegram для отправки сообщения...', 'info');
   };
 
   // Handle Copy Photo Card to Clipboard
   const handleCopyPhoto = async () => {
     if (!cardBlob) {
-      showNotification('Карточка генерируется, подождите...', 'info');
+      showNotification(isEn ? 'Generating card, please wait...' : 'Карточка генерируется, подождите...', 'info');
       return;
     }
 
@@ -131,7 +132,7 @@ export const ShareModal: React.FC = () => {
           new ClipboardItem({ 'image/png': cardBlob })
         ]);
         setPhotoCopied(true);
-        showNotification('Фото-карточка скопирована в буфер! Вставьте её в чат Telegram', 'success');
+        showNotification(isEn ? 'Card copied to clipboard! Paste it in Telegram chat' : 'Фото-карточка скопирована в буфер! Вставьте её в чат Telegram', 'success');
         setTimeout(() => setPhotoCopied(false), 2500);
       } else {
         handleDownloadPhoto();
@@ -153,10 +154,10 @@ export const ShareModal: React.FC = () => {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      showNotification('Карточка сохранена на устройство', 'success');
+      showNotification(isEn ? 'Card saved to device' : 'Карточка сохранена на устройство', 'success');
     } catch (e) {
       console.warn('Download error:', e);
-      showNotification('Не удалось скачать изображение', 'error');
+      showNotification(isEn ? 'Failed to download image' : 'Не удалось скачать изображение', 'error');
     }
   };
 
@@ -166,7 +167,7 @@ export const ShareModal: React.FC = () => {
     try {
       await navigator.clipboard.writeText(formattedText);
       setCopied(true);
-      showNotification('Текст и ссылка скопированы в буфер обмена', 'success');
+      showNotification(isEn ? 'Text and link copied to clipboard' : 'Текст и ссылка скопированы в буфер обмена', 'success');
       setTimeout(() => setCopied(false), 2500);
     } catch {
       // Fallback
@@ -177,7 +178,7 @@ export const ShareModal: React.FC = () => {
       document.execCommand('copy');
       document.body.removeChild(input);
       setCopied(true);
-      showNotification('Ссылка скопирована', 'success');
+      showNotification(isEn ? 'Link copied' : 'Ссылка скопирована', 'success');
       setTimeout(() => setCopied(false), 2500);
     }
   };
@@ -199,10 +200,10 @@ export const ShareModal: React.FC = () => {
             </div>
             <div>
               <h3 className="font-bold text-base md:text-lg leading-tight">
-                {isRelease ? 'Поделиться релизом' : 'Поделиться артистом'}
+                {isRelease ? (isEn ? 'Share release' : 'Поделиться релизом') : (isEn ? 'Share artist' : 'Поделиться артистом')}
               </h3>
               <p className="text-xs text-secondary leading-tight">
-                Ссылка в Telegram Mini App
+                {isEn ? 'Telegram Mini App link' : 'Ссылка в Telegram Mini App'}
               </p>
             </div>
           </div>
@@ -221,7 +222,7 @@ export const ShareModal: React.FC = () => {
             {isGenerating ? (
               <div className="flex flex-col items-center gap-2 text-secondary">
                 <Loader2 size={32} className="animate-spin text-primary" />
-                <span className="text-xs font-semibold">Создаём карточку...</span>
+                <span className="text-xs font-semibold">{isEn ? 'Generating card...' : 'Создаём карточку...'}</span>
               </div>
             ) : cardDataUrl ? (
               <>
@@ -236,12 +237,12 @@ export const ShareModal: React.FC = () => {
                   className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center cursor-pointer gap-2 backdrop-blur-[2px]"
                 >
                   <Download size={22} className="text-white drop-shadow" />
-                  <span className="text-xs font-bold text-white drop-shadow">Скачать фото</span>
+                  <span className="text-xs font-bold text-white drop-shadow">{isEn ? 'Download' : 'Скачать фото'}</span>
                 </div>
               </>
             ) : (
               <div className="text-xs text-secondary text-center p-4">
-                Не удалось загрузить превью
+                {isEn ? 'Failed to load preview' : 'Не удалось загрузить превью'}
               </div>
             )}
           </div>
@@ -250,7 +251,7 @@ export const ShareModal: React.FC = () => {
           <div className="w-full bg-white/[0.05] border border-white/10 rounded-xl p-3.5 flex flex-col gap-1.5 text-left">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-secondary uppercase tracking-wider">
-                Текст сообщения:
+                {isEn ? 'Message text:' : 'Текст сообщения:'}
               </span>
               <span className="text-[10px] text-[#24A1DE] font-semibold">
                 Telegram Preview
@@ -265,7 +266,7 @@ export const ShareModal: React.FC = () => {
 
           {/* Notice tip */}
           <p className="text-[11px] text-secondary text-center px-1 leading-relaxed -mt-1">
-            Ссылка отправляется в конце сообщения. Фото-карточку можно вставить из буфера обмена.
+            {isEn ? 'The link is placed at the end of the message. You can paste the image card from clipboard.' : 'Ссылка отправляется в конце сообщения. Фото-карточку можно вставить из буфера обмена.'}
           </p>
 
           {/* Action Buttons */}
@@ -280,7 +281,7 @@ export const ShareModal: React.FC = () => {
               }`}
             >
               <TelegramIcon size={20} />
-              <span>Поделиться в Telegram</span>
+              <span>{isEn ? 'Share on Telegram' : 'Поделиться в Telegram'}</span>
             </button>
 
             {/* Secondary Actions: Copy Photo + Copy Link */}
@@ -296,10 +297,10 @@ export const ShareModal: React.FC = () => {
                     ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white active:scale-95'
                     : 'bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-600'
                 }`}
-                title="Скопировать фото-карточку в буфер обмена"
+                title={isEn ? 'Copy image card to clipboard' : 'Скопировать фото-карточку в буфер обмена'}
               >
                 {photoCopied ? <Check size={16} /> : <Image size={16} />}
-                <span>{photoCopied ? 'Скопировано' : 'Копия фото'}</span>
+                <span>{photoCopied ? (isEn ? 'Copied' : 'Скопировано') : (isEn ? 'Copy image' : 'Копия фото')}</span>
               </button>
 
               {/* Copy Link */}
@@ -312,10 +313,10 @@ export const ShareModal: React.FC = () => {
                     ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-white active:scale-95'
                     : 'bg-zinc-800 hover:bg-zinc-700 text-white border border-zinc-600'
                 }`}
-                title="Скопировать текст и ссылку"
+                title={isEn ? 'Copy text and link' : 'Скопировать текст и ссылку'}
               >
                 {copied ? <Check size={16} /> : <Copy size={16} />}
-                <span>{copied ? 'Скопировано!' : 'Копия текста'}</span>
+                <span>{copied ? (isEn ? 'Copied!' : 'Скопировано!') : (isEn ? 'Copy text' : 'Копия текста')}</span>
               </button>
             </div>
           </div>

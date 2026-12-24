@@ -17,6 +17,7 @@ import { LyricsSyncModal } from './LyricsSyncModal.tsx';
 import { ArtistVerificationModal } from './ArtistVerificationModal.tsx';
 import { EditorialArtistModal } from './EditorialArtistModal.tsx';
 import { EditorialModerationView } from './EditorialModerationView.tsx';
+import { UserVerificationModPanel, UserRestrictionsModPanel } from './UserModerationPanels.tsx';
 import { SmartImage } from './SmartImage.tsx';
 import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
 import { formatNumericReleaseDate, formatReleaseDateDisplay, extractReleaseDateParts, getReleaseTimestamp, getGlobalNowMs } from '../utils/dateUtils.ts';
@@ -63,6 +64,7 @@ export const ArtistHub = () => {
     releaseRequests, profileEditRequests, approveArtist, rejectArtist,
     approveRelease, rejectRelease, approveProfileEdit, rejectProfileEdit,
     verificationRequests, startReviewVerificationRequest, approveVerificationRequest, rejectVerificationRequest, getArtistVerificationCriteria,
+    userVerificationRequests, userStreamRestrictions,
     editorialPlaylists, editorialSubmissions,
     submitRelease, updateReleaseRequest, getArtistStats, submitProfileEdit, hasModerator, existingArtists,
     deleteRelease, getTrackByHueq, tracks, setTracks, albums, playlists, showNotification, deleteArtistAccount, getTrackCover, getAlbumCover,
@@ -152,7 +154,8 @@ export const ArtistHub = () => {
 
   // Mod Settings State
   const [modNewPassword, setModNewPassword] = useState("");
-  const [modTab, setModTab] = useState<'releases' | 'artists' | 'profiles' | 'verification'>('releases');
+  const [modTab, setModTab] = useState<'releases' | 'artists' | 'profiles' | 'verification' | 'restrictions'>('releases');
+  const [modVerificationSubTab, setModVerificationSubTab] = useState<'artists' | 'users'>('artists');
   const [modSearch, setModSearch] = useState("");
   const [modSortOrder, setModSortOrder] = useState<'newest' | 'oldest'>('newest');
 
@@ -745,6 +748,8 @@ export const ArtistHub = () => {
               pendingArtists: [] as typeof artistAccounts,
               pendingProfileEdits: [] as typeof profileEditRequests,
               pendingVerificationRequests: [] as typeof verificationRequests,
+              pendingUserVerificationRequests: [] as typeof userVerificationRequests,
+              activeUserRestrictionsCount: 0,
               displayReleases: [] as ReleaseRequest[],
               displayArtists: [] as typeof artistAccounts,
               displayProfiles: [] as typeof profileEditRequests,
@@ -801,19 +806,28 @@ export const ArtistHub = () => {
           return modSortOrder === 'newest' ? timeB - timeA : timeA - timeB;
       });
 
-      const totalModerationCount = pendingReleases.length + pendingArtists.length + pendingProfileEdits.length + pendingVerificationRequests.length;
+      const pendingUserVerificationRequests = userVerificationRequests.filter(r => r.status === 'PENDING' || r.status === 'IN_REVIEW');
+      const nowRestMs = getGlobalNowMs();
+      const activeUserRestrictionsCount = new Set(
+        userStreamRestrictions
+          .filter(r => r.isActive && new Date(r.restrictedUntil).getTime() > nowRestMs)
+          .map(r => r.userId)
+      ).size;
+      const totalModerationCount = pendingReleases.length + pendingArtists.length + pendingProfileEdits.length + pendingVerificationRequests.length + pendingUserVerificationRequests.length;
       return {
           pendingReleases,
           pendingArtists,
           pendingProfileEdits,
           pendingVerificationRequests,
+          pendingUserVerificationRequests,
+          activeUserRestrictionsCount,
           displayReleases,
           displayArtists,
           displayProfiles,
           displayVerifications,
           totalModerationCount
       };
-  }, [isArtistHubOpen, view, releaseRequests, artistAccounts, profileEditRequests, verificationRequests, modSearch, modSortOrder]);
+  }, [isArtistHubOpen, view, releaseRequests, artistAccounts, profileEditRequests, verificationRequests, userVerificationRequests, userStreamRestrictions, modSearch, modSortOrder]);
 
   const modAllReleasesMemo = useMemo(() => {
       if (!isArtistHubOpen || view !== 'MOD_ALL_RELEASES') return [] as any[];
@@ -3190,6 +3204,8 @@ export const ArtistHub = () => {
           pendingArtists,
           pendingProfileEdits,
           pendingVerificationRequests,
+          pendingUserVerificationRequests,
+          activeUserRestrictionsCount,
           displayReleases,
           displayArtists,
           displayProfiles,
@@ -3427,7 +3443,22 @@ export const ArtistHub = () => {
                       >
                           <span>Проверка верификации</span>
                           <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${modTab === 'verification' ? 'bg-black/20 text-black' : 'text-zinc-400 bg-white/5'}`}>
-                              {pendingVerificationRequests.length}
+                              {pendingVerificationRequests.length + pendingUserVerificationRequests.length}
+                          </span>
+                      </button>
+
+                      <button
+                          type="button"
+                          onClick={() => setModTab('restrictions')}
+                          className={`px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-full text-xs font-bold flex items-center gap-1.5 transition shrink-0 ${
+                              modTab === 'restrictions'
+                                  ? 'bg-[#1ed760] text-black shadow-md'
+                                  : 'bg-[#18181b] text-zinc-400 hover:text-white border border-white/5'
+                          }`}
+                      >
+                          <span>Ограничения</span>
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${modTab === 'restrictions' ? 'bg-black/20 text-black' : 'text-zinc-400 bg-white/5'}`}>
+                              {activeUserRestrictionsCount}
                           </span>
                       </button>
                   </div>
@@ -3729,6 +3760,42 @@ export const ArtistHub = () => {
                   {/* 4. Tab: Verification Applications */}
                   {modTab === 'verification' && (
                       <>
+                          {/* Segmented toggle: Artists | Users */}
+                          <div className="inline-flex items-center p-1 rounded-xl bg-[#101013] border border-white/10 self-start mb-1">
+                              <button
+                                  type="button"
+                                  onClick={() => setModVerificationSubTab('artists')}
+                                  className={`min-h-[38px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                                      modVerificationSubTab === 'artists'
+                                          ? 'bg-white text-black'
+                                          : 'text-zinc-400 hover:text-white'
+                                  }`}
+                              >
+                                  <span>Артисты</span>
+                                  <span className={`text-[10px] px-1.5 rounded-full tabular-nums ${modVerificationSubTab === 'artists' ? 'bg-black/15 text-black' : 'bg-white/10 text-zinc-300'}`}>
+                                      {pendingVerificationRequests.length}
+                                  </span>
+                              </button>
+                              <button
+                                  type="button"
+                                  onClick={() => setModVerificationSubTab('users')}
+                                  className={`min-h-[38px] px-4 rounded-lg text-xs font-bold flex items-center gap-1.5 transition ${
+                                      modVerificationSubTab === 'users'
+                                          ? 'bg-white text-black'
+                                          : 'text-zinc-400 hover:text-white'
+                                  }`}
+                              >
+                                  <span>Пользователи</span>
+                                  <span className={`text-[10px] px-1.5 rounded-full tabular-nums ${modVerificationSubTab === 'users' ? 'bg-black/15 text-black' : 'bg-white/10 text-zinc-300'}`}>
+                                      {pendingUserVerificationRequests.length}
+                                  </span>
+                              </button>
+                          </div>
+
+                          {modVerificationSubTab === 'users' ? (
+                              <UserVerificationModPanel search={modSearch} sortOrder={modSortOrder} />
+                          ) : (
+                          <>
                           {displayVerifications.length === 0 && (
                               <div className="p-8 text-center text-zinc-500 text-sm rounded-2xl bg-[#101013] border border-white/5">
                                   {modSearch ? 'Ничего не найдено по вашему запросу' : 'Нет заявок на верификацию'}
@@ -3879,7 +3946,14 @@ export const ArtistHub = () => {
                           <div ref={paginatedModVerifications.sentinelRef} className="h-4 flex items-center justify-center">
                               {paginatedModVerifications.hasMore && <Loader2 size={18} className="animate-spin text-secondary" />}
                           </div>
+                          </>
+                          )}
                       </>
+                  )}
+
+                  {/* 5. Tab: User Streaming Restrictions */}
+                  {modTab === 'restrictions' && (
+                      <UserRestrictionsModPanel />
                   )}
               </div>
           </div>

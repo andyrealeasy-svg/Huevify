@@ -41,6 +41,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
 
   if (!isOpen || !track) return null;
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const coverUrl = getTrackCover(track, contextAlbumId);
   const isTrackLiked = isLiked(track.id);
@@ -54,7 +55,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
         if (a && !list.includes(a)) list.push(a);
       });
     }
-    return list.length > 0 ? list : [t('unknownArtist', 'Неизвестный исполнитель')];
+    return list.length > 0 ? list : [t('unknownArtist', isEn ? 'Unknown artist' : 'Неизвестный исполнитель')];
   };
 
   const allArtists = getTrackArtists(track);
@@ -68,9 +69,9 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
   const handleToggleLike = () => {
     toggleLike(track.id);
     if (isTrackLiked) {
-      showNotification(t('removedFromLiked', 'Удалено из любимых треков'), 'info');
+      showNotification(t('removedFromLiked', isEn ? 'Removed from liked songs' : 'Удалено из любимых треков'), 'info');
     } else {
-      showNotification(t('addedToLiked', 'Добавлено в любимые треки'), 'success');
+      showNotification(t('addedToLiked', isEn ? 'Added to liked songs' : 'Добавлено в любимые треки'), 'success');
     }
     onClose();
   };
@@ -91,7 +92,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
 
   const handlePlayNext = () => {
     playNext(track);
-    showNotification(t('playNextSuccess', 'Трек будет сыгран следующим'), 'info');
+    showNotification(t('playNextSuccess', isEn ? 'Track will play next' : 'Трек будет сыгран следующим'), 'info');
     onClose();
   };
 
@@ -100,7 +101,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
       setView({ type: 'ALBUM', id: matchedAlbum.id });
       onClose();
     } else {
-      showNotification(t('albumNotFound', 'Релиз не найден'), 'info');
+      showNotification(t('albumNotFound', isEn ? 'Release not found' : 'Релиз не найден'), 'info');
     }
   };
 
@@ -188,7 +189,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   />
                 </div>
                 <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                  {isTrackLiked ? t('removeFromLiked', 'Удалить из любимых треков') : t('saveToLiked', 'Добавить в любимые треки')}
+                  {isTrackLiked ? t('removeFromLiked', isEn ? 'Remove from liked songs' : 'Удалить из любимых треков') : t('saveToLiked', isEn ? 'Add to liked songs' : 'Добавить в любимые треки')}
                 </span>
               </button>
 
@@ -201,7 +202,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   <Plus size={18} />
                 </div>
                 <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                  {t('addToPlaylist', 'Добавить в плейлист')}
+                  {t('addToPlaylist', isEn ? 'Add to playlist' : 'Добавить в плейлист')}
                 </span>
               </button>
 
@@ -215,7 +216,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                     <Trash2 size={18} />
                   </div>
                   <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                    {t('removeFromPlaylist', 'Удалить из плейлиста')}
+                    {t('removeFromPlaylist', isEn ? 'Remove from playlist' : 'Удалить из плейлиста')}
                   </span>
                 </button>
               )}
@@ -233,12 +234,12 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                     <ListMusic size={18} />
                   </div>
                   <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                    {t('queue', 'Очередь')}
+                    {t('queue', isEn ? 'Queue' : 'Очередь')}
                   </span>
                 </div>
                 {isShuffle && (
                   <span className="text-[11px] font-bold text-primary bg-primary/10 border border-primary/20 px-2 py-0.5 rounded-full">
-                    25 треков
+                    {isEn ? '25 tracks' : '25 треков'}
                   </span>
                 )}
               </button>
@@ -252,7 +253,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   <ListMusic size={18} />
                 </div>
                 <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                  {t('playNext', 'Включить следующим')}
+                  {t('playNext', isEn ? 'Play next' : 'Включить следующим')}
                 </span>
               </button>
 
@@ -266,7 +267,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                     <Disc size={18} />
                   </div>
                   <span className="text-sm font-medium text-white/90 group-hover:text-white">
-                    {t('goToAlbum', 'Открыть альбом')}
+                    {t('goToAlbum', isEn ? 'Go to album' : 'Открыть альбом')}
                   </span>
                 </button>
               )}
@@ -281,7 +282,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                     <User size={18} />
                   </div>
                   <span className="text-sm font-medium text-white/90 group-hover:text-white truncate">
-                    {t('goToArtist', 'Перейти на страницу артиста')}
+                    {t('goToArtist', isEn ? 'Go to artist' : 'Перейти на страницу артиста')}
                   </span>
                 </div>
                 {allArtists.length > 1 && (
@@ -303,7 +304,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
               >
                 <ArrowLeft size={20} />
               </button>
-              <h3 className="font-bold text-base text-white">{t('selectArtist', 'Выберите артиста')}</h3>
+              <h3 className="font-bold text-base text-white">{t('selectArtist', isEn ? 'Select artist' : 'Выберите артиста')}</h3>
             </div>
 
             <div className="flex flex-col gap-1 overflow-y-auto max-h-[50vh]">
@@ -344,7 +345,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
               >
                 <ArrowLeft size={20} />
               </button>
-              <h3 className="font-bold text-base text-white">{t('removeFromPlaylist', 'Удалить из плейлиста')}</h3>
+              <h3 className="font-bold text-base text-white">{t('removeFromPlaylist', isEn ? 'Remove from playlist' : 'Удалить из плейлиста')}</h3>
             </div>
 
             <div className="flex flex-col gap-1 overflow-y-auto max-h-[50vh]">
@@ -353,7 +354,7 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                   key={pl.id}
                   onClick={() => {
                     removeFromPlaylist(pl.id, track.id);
-                    showNotification(`Трек удален из плейлиста "${pl.name}"`, "success");
+                    showNotification(isEn ? `Track removed from "${pl.name}"` : `Трек удален из плейлиста "${pl.name}"`, 'success');
                     onClose();
                   }}
                   className="flex items-center justify-between w-full p-2.5 rounded-xl hover:bg-white/10 active:bg-white/15 transition group text-left"
@@ -368,7 +369,9 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                     </div>
                     <div className="flex flex-col min-w-0">
                       <span className="font-semibold text-white text-base truncate">{pl.name}</span>
-                      <span className="text-xs text-white/60">{pl.tracks.length} {pl.tracks.length === 1 ? 'трек' : 'треков'}</span>
+                      <span className="text-xs text-white/60">
+                        {pl.tracks.length} {isEn ? (pl.tracks.length === 1 ? 'track' : 'tracks') : (pl.tracks.length === 1 ? 'трек' : 'треков')}
+                      </span>
                     </div>
                   </div>
                   <Trash2 size={18} className="text-red-400 shrink-0 ml-2" />

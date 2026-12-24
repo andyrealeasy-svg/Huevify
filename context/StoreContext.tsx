@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, WeeklyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary, EditorialPlaylist, EditorialPlaylistSubmission, FirstTrack2027Record } from '../types';
+import { Track, Playlist, Album, ViewState, PlayMode, User, AppSettings, DailyChartTrack, WeeklyChartTrack, ChartRankChange, ArtistAccount, ReleaseRequest, ProfileEditRequest, ModeratorAccount, AppNotification, UserStreamRecord, ArtistVerificationRequest, Wrapped2026Summary, EditorialPlaylist, EditorialPlaylistSubmission, FirstTrack2027Record, UserVerificationRequest, UserVerificationStatus, UserListeningHistoryEntry, UserStreamRestriction, PublicUserSummary } from '../types';
 import { generateInitialData, StorageService } from '../services/data';
 import { isTestTrack, isTestAlbum, isTestArtist } from '../services/storage';
 import { SupabaseService, isSupabaseConfigured } from '../services/supabase';
@@ -694,6 +694,42 @@ interface StoreContextType {
     isAllMet: boolean;
   };
 
+  // User Account Verification & Streaming Restrictions
+  userVerificationRequests: UserVerificationRequest[];
+  myUserVerification: UserVerificationRequest | null;
+  myUserVerificationLoaded: boolean;
+  userStreamRestrictions: UserStreamRestriction[];
+  myActiveRestriction: UserStreamRestriction | null;
+  isUserStreamCountable: boolean;
+  usersDirectory: PublicUserSummary[];
+  isUserVerificationPromptOpen: boolean;
+  setUserVerificationPromptOpen: (isOpen: boolean) => void;
+  isUserVerificationModalOpen: boolean;
+  setUserVerificationModalOpen: (isOpen: boolean) => void;
+  isRestrictionNoticeOpen: boolean;
+  setRestrictionNoticeOpen: (isOpen: boolean) => void;
+  getUserAccountCreatedAt: (user?: User | null) => string;
+  getUserListeningHistory7Days: (userId: string) => Promise<UserListeningHistoryEntry[]>;
+  submitUserVerificationRequest: (params: {
+    telegramUsername: string;
+    deviceCount: number;
+    rulesAccepted: boolean;
+    listeningHistory: UserListeningHistoryEntry[];
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateUserVerificationStatus: (
+    id: string,
+    status: UserVerificationStatus,
+    rejectionReason?: string
+  ) => Promise<boolean>;
+  applyUserStreamRestriction: (params: {
+    user: PublicUserSummary;
+    durationLabel: string;
+    restrictedUntil: string;
+    reason: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  liftUserStreamRestriction: (restrictionId: string) => Promise<boolean>;
+  refreshUserModerationData: () => Promise<void>;
+
   // Editorial Playlists & Submissions
   editorialPlaylists: EditorialPlaylist[];
   editorialSubmissions: EditorialPlaylistSubmission[];
@@ -1213,6 +1249,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [editorialSubmissions, setEditorialSubmissions] = useState<EditorialPlaylistSubmission[]>(() =>
     StorageService.load<EditorialPlaylistSubmission[]>('huevify_editorial_submissions', [])
   );
+  // --- User Account Verification & Streaming Restrictions State ---
+  const [userVerificationRequests, setUserVerificationRequests] = useState<UserVerificationRequest[]>(() =>
+    StorageService.load<UserVerificationRequest[]>('huevify_user_verifications', [])
+  );
+  const [myUserVerification, setMyUserVerification] = useState<UserVerificationRequest | null>(null);
+  const [myUserVerificationLoaded, setMyUserVerificationLoaded] = useState(false);
+  const [userStreamRestrictions, setUserStreamRestrictions] = useState<UserStreamRestriction[]>(() =>
+    StorageService.load<UserStreamRestriction[]>('huevify_user_restrictions', [])
+  );
+  const [myActiveRestriction, setMyActiveRestriction] = useState<UserStreamRestriction | null>(null);
+  const [usersDirectory, setUsersDirectory] = useState<PublicUserSummary[]>(() =>
+    StorageService.load<PublicUserSummary[]>('huevify_users_directory', [])
+  );
+  const [isUserVerificationPromptOpen, setUserVerificationPromptOpen] = useState(false);
+  const [isUserVerificationModalOpen, setUserVerificationModalOpen] = useState(false);
+  const [isRestrictionNoticeOpen, setRestrictionNoticeOpen] = useState(false);
+  const [myAccountCreatedAtRemote, setMyAccountCreatedAtRemote] = useState<string | null>(null);
+  const verificationPromptShownForRef = useRef<string | null>(null);
+  const restrictionNoticeShownIdsRef = useRef<Set<string>>(new Set());
+  const myUserVerificationRef = useRef<UserVerificationRequest | null>(null);
+  myUserVerificationRef.current = myUserVerification;
+  const myActiveRestrictionRef = useRef<UserStreamRestriction | null>(null);
+  myActiveRestrictionRef.current = myActiveRestriction;
   const [hasModerator, setHasModerator] = useState(false);
   const [existingArtists, setExistingArtists] = useState<string[]>([]);
   // Legacy deletions
@@ -2777,6 +2836,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             StorageService.save('huevify_editorial_submissions', freshEdSubs);
             StorageService.save('huevify_sync_editorial_subs_at', Date.now());
           }
+        } else if (table === 'user_verifications' && isMod) {
+          const freshUserVrs = await SupabaseService.fetchUserVerificationRequests();
+          if (freshUserVrs) {
+            setUserVerificationRequests(freshUserVrs);
+            StorageService.save('huevify_user_verifications', freshUserVrs);
+          }
+        } else if (table === 'user_stream_restrictions' && isMod) {
+          const freshRestrictions = await SupabaseService.fetchUserStreamRestrictions();
+          if (freshRestrictions) {
+            setUserStreamRestrictions(freshRestrictions);
+            StorageService.save('huevify_user_restrictions', freshRestrictions);
+          }
         }
       }
     };
@@ -2828,6 +2899,464 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       active = false;
     };
   }, [isArtistHubOpen, currentArtist?.id, currentModerator?.username]);
+
+  // Helper to resolve account creation date (DB -> user.createdAt -> user_<timestamp> -> now)
+  const getUserAccountCreatedAt = useCallback((user?: User | null): string => {
+    const target = user || currentUser;
+    if (target?.id && target.id === currentUser?.id && myAccountCreatedAtRemote) {
+      return myAccountCreatedAtRemote;
+    }
+    if (target?.createdAt && Number.isFinite(new Date(target.createdAt).getTime())) {
+      return target.createdAt;
+    }
+    if (target?.id) {
+      const match = /^user_(\d{10,})$/.exec(target.id);
+      if (match) {
+        const ms = Number(match[1]);
+        if (Number.isFinite(ms) && ms > 1577836800000 && ms <= Date.now() + 86400000) {
+          return new Date(ms).toISOString();
+        }
+      }
+    }
+    return new Date(getGlobalNowMs()).toISOString();
+  }, [currentUser, myAccountCreatedAtRemote]);
+
+  // Group raw play logs into 7-day per-day per-track entries (e.g. count: 20 -> ×20)
+  const buildListeningHistory7Days = useCallback(
+    (rawRows: Array<{ trackId: string; createdAt: string }>): UserListeningHistoryEntry[] => {
+      const trackById = new Map<string, Track>();
+      const trackByLegacy = new Map<string, Track>();
+      const trackByHueq = new Map<string, Track>();
+      for (const tr of tracks) {
+        trackById.set(tr.id, tr);
+        if (tr.hueq) trackByHueq.set(tr.hueq.trim().toUpperCase(), tr);
+        if (Array.isArray(tr.legacyIds)) {
+          for (const lid of tr.legacyIds) {
+            trackByLegacy.set(lid, tr);
+          }
+        }
+      }
+
+      const grouped = new Map<string, UserListeningHistoryEntry>();
+      for (const row of rawRows) {
+        const dt = new Date(row.createdAt);
+        if (!Number.isFinite(dt.getTime())) continue;
+        // Format YYYY-MM-DD in Moscow time (UTC+3) matching app cycle
+        const mskMs = dt.getTime() + 3 * 60 * 60 * 1000;
+        const mskDate = new Date(mskMs);
+        const dateKey = `${mskDate.getUTCFullYear()}-${String(mskDate.getUTCMonth() + 1).padStart(2, '0')}-${String(mskDate.getUTCDate()).padStart(2, '0')}`;
+        const matchedTrack =
+          trackById.get(row.trackId) ||
+          trackByLegacy.get(row.trackId) ||
+          trackByHueq.get(row.trackId.trim().toUpperCase());
+
+        const canonicalTrackId = matchedTrack ? matchedTrack.id : row.trackId;
+        const key = `${dateKey}::${canonicalTrackId}`;
+        const existing = grouped.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          const artistsList = matchedTrack
+            ? [matchedTrack.artist, ...(matchedTrack.mainArtists || [])].filter(Boolean).join(', ')
+            : 'Неизвестный артист';
+          grouped.set(key, {
+            dateKey,
+            trackId: canonicalTrackId,
+            title: matchedTrack ? matchedTrack.title : `Трек (${row.trackId.slice(0, 12)})`,
+            artist: artistsList,
+            cover: matchedTrack?.coverThumb || matchedTrack?.cover || undefined,
+            count: 1,
+          });
+        }
+      }
+
+      return Array.from(grouped.values()).sort((a, b) => {
+        if (a.dateKey !== b.dateKey) return b.dateKey.localeCompare(a.dateKey);
+        if (a.count !== b.count) return b.count - a.count;
+        return a.title.localeCompare(b.title);
+      });
+    },
+    [tracks]
+  );
+
+  const getUserListeningHistory7Days = useCallback(async (userId: string): Promise<UserListeningHistoryEntry[]> => {
+    if (!userId) return [];
+    let rawRows: Array<{ trackId: string; createdAt: string }> | null = null;
+    if (isSupabaseConfigured()) {
+      rawRows = await SupabaseService.fetchUserListeningHistory7DaysRaw(userId);
+    }
+    if (!rawRows || rawRows.length === 0) {
+      const cutoff = getGlobalNowMs() - 7 * 24 * 60 * 60 * 1000;
+      const localStream = StorageService.load<UserStreamRecord[]>('huevify_stream_history', []);
+      const filteredLocal = localStream.filter((r) => {
+        if (!r || !r.trackId || !r.timestamp || r.timestamp < cutoff) return false;
+        if (r.userId && r.userId !== userId && r.userId !== `user_${userId}`) return false;
+        return true;
+      });
+      if (filteredLocal.length > 0) {
+        rawRows = filteredLocal.map((r) => ({
+          trackId: r.trackId,
+          createdAt: new Date(r.timestamp).toISOString(),
+        }));
+      }
+    }
+    return buildListeningHistory7Days(rawRows || []);
+  }, [buildListeningHistory7Days]);
+
+  const refreshUserModerationData = useCallback(async () => {
+    if (!isSupabaseConfigured()) {
+      setUserVerificationRequests(StorageService.load<UserVerificationRequest[]>('huevify_user_verifications', []));
+      setUserStreamRestrictions(StorageService.load<UserStreamRestriction[]>('huevify_user_restrictions', []));
+      const localUsers = StorageService.load<User[]>('huevify_users', []);
+      setUsersDirectory(localUsers.map(u => ({
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName || u.username,
+        avatar: u.avatar,
+        avatarThumb: u.avatarThumb,
+        createdAt: u.createdAt,
+      })));
+      return;
+    }
+
+    const [vrs, rests, dir] = await Promise.all([
+      SupabaseService.fetchUserVerificationRequests().catch(() => null),
+      SupabaseService.fetchUserStreamRestrictions().catch(() => null),
+      SupabaseService.fetchUsersDirectory().catch(() => null),
+    ]);
+    if (vrs !== null) {
+      setUserVerificationRequests(vrs);
+      StorageService.save('huevify_user_verifications', vrs);
+    }
+    if (rests !== null) {
+      setUserStreamRestrictions(rests);
+      StorageService.save('huevify_user_restrictions', rests);
+    }
+    if (dir !== null) {
+      setUsersDirectory(dir);
+      StorageService.save('huevify_users_directory', dir);
+    }
+  }, []);
+
+  // Load current user's verification status, created_at, and active stream restriction
+  const refreshMyAccountVerificationAndRestriction = useCallback(async (userId: string) => {
+    if (!userId) return;
+    // Check local fallback cache first
+    const localVrs = StorageService.load<UserVerificationRequest[]>('huevify_user_verifications', []);
+    const localMyVr = localVrs
+      .filter(r => r.userId === userId)
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())[0] || null;
+
+    const localRests = StorageService.load<UserStreamRestriction[]>('huevify_user_restrictions', []);
+    const nowMs = getGlobalNowMs();
+    const localMyRest = localRests.find(r => r.userId === userId && r.isActive && new Date(r.restrictedUntil).getTime() > nowMs) || null;
+
+    if (!isSupabaseConfigured()) {
+      setMyUserVerification(localMyVr);
+      setMyActiveRestriction(localMyRest);
+      setMyUserVerificationLoaded(true);
+      return;
+    }
+
+    const [remoteVr, remoteRest, remoteCreatedAt] = await Promise.all([
+      SupabaseService.fetchMyUserVerification(userId),
+      SupabaseService.fetchActiveUserRestriction(userId),
+      SupabaseService.fetchUserCreatedAt(userId),
+    ]);
+
+    if (remoteCreatedAt) {
+      setMyAccountCreatedAtRemote(remoteCreatedAt);
+    }
+
+    if (remoteVr !== undefined) {
+      setMyUserVerification(remoteVr);
+      const merged = remoteVr
+        ? [remoteVr, ...localVrs.filter(r => r.id !== remoteVr.id)]
+        : localVrs.filter(r => r.userId !== userId);
+      StorageService.save('huevify_user_verifications', merged);
+    } else {
+      setMyUserVerification(localMyVr);
+    }
+
+    if (remoteRest !== undefined) {
+      setMyActiveRestriction(remoteRest);
+      if (remoteRest) {
+        const mergedR = [remoteRest, ...localRests.filter(r => r.id !== remoteRest.id)];
+        StorageService.save('huevify_user_restrictions', mergedR);
+      }
+    } else {
+      setMyActiveRestriction(localMyRest);
+    }
+
+    setMyUserVerificationLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setMyUserVerification(null);
+      setMyActiveRestriction(null);
+      setMyUserVerificationLoaded(false);
+      setMyAccountCreatedAtRemote(null);
+      verificationPromptShownForRef.current = null;
+      setUserVerificationPromptOpen(false);
+      setUserVerificationModalOpen(false);
+      setRestrictionNoticeOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMyUserVerificationLoaded(false);
+    refreshMyAccountVerificationAndRestriction(currentUser.id).catch(err => {
+      console.warn('Account verification refresh failed:', err);
+      if (!cancelled) setMyUserVerificationLoaded(true);
+    });
+
+    const unsub = isSupabaseConfigured()
+      ? SupabaseService.subscribeToUserAccountChanges(currentUser.id, () => {
+          refreshMyAccountVerificationAndRestriction(currentUser.id).catch(() => {});
+        })
+      : null;
+
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
+  }, [currentUser?.id, refreshMyAccountVerificationAndRestriction]);
+
+  // Trigger verification reminder popup once per login/app launch if unverified (and not already pending/in review)
+  useEffect(() => {
+    if (!currentUser?.id || !myUserVerificationLoaded) return;
+    const status = myUserVerification?.status;
+    if (status === 'APPROVED' || status === 'PENDING' || status === 'IN_REVIEW') {
+      return;
+    }
+    if (verificationPromptShownForRef.current === currentUser.id) return;
+    verificationPromptShownForRef.current = currentUser.id;
+    setUserVerificationPromptOpen(true);
+  }, [currentUser?.id, myUserVerificationLoaded, myUserVerification?.status]);
+
+  // Trigger stream restriction popup whenever an active restriction is found (once per restriction id per session)
+  useEffect(() => {
+    if (!currentUser?.id || !myActiveRestriction) return;
+    const untilMs = new Date(myActiveRestriction.restrictedUntil).getTime();
+    if (!myActiveRestriction.isActive || !Number.isFinite(untilMs) || untilMs <= getGlobalNowMs()) return;
+    if (restrictionNoticeShownIdsRef.current.has(myActiveRestriction.id)) return;
+    restrictionNoticeShownIdsRef.current.add(myActiveRestriction.id);
+    setRestrictionNoticeOpen(true);
+  }, [currentUser?.id, myActiveRestriction]);
+
+  // Refresh moderator user verification & restriction data whenever moderator opens Artist Hub
+  useEffect(() => {
+    if (!isArtistHubOpen || !currentModerator) return;
+    refreshUserModerationData().catch(err => console.warn('Moderator user data refresh error:', err));
+  }, [isArtistHubOpen, currentModerator?.username, refreshUserModerationData]);
+
+  // Auto-expire restriction locally if time passes
+  const isUserStreamCountable = Boolean(
+    currentUser &&
+    myUserVerification?.status === 'APPROVED' &&
+    !(
+      myActiveRestriction &&
+      myActiveRestriction.isActive &&
+      new Date(myActiveRestriction.restrictedUntil).getTime() > getGlobalNowMs()
+    )
+  );
+
+  const submitUserVerificationRequest = useCallback(async (params: {
+    telegramUsername: string;
+    deviceCount: number;
+    rulesAccepted: boolean;
+    listeningHistory: UserListeningHistoryEntry[];
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) {
+      return { ok: false, error: 'Необходимо войти в аккаунт' };
+    }
+    const cleanTelegram = params.telegramUsername.trim().replace(/^@+/, '');
+    if (!cleanTelegram || cleanTelegram.length < 3 || !/^[a-zA-Z0-9_]{3,64}$/.test(cleanTelegram)) {
+      return { ok: false, error: 'Укажите корректный Telegram @username (от 3 символов, латиница, цифры, _)' };
+    }
+    const cleanDevices = Math.floor(Number(params.deviceCount));
+    if (!Number.isFinite(cleanDevices) || cleanDevices < 1 || cleanDevices > 50) {
+      return { ok: false, error: 'Укажите корректное количество устройств (от 1 до 50)' };
+    }
+    if (!params.rulesAccepted) {
+      return { ok: false, error: 'Необходимо согласиться с правилами стриминга' };
+    }
+
+    const createdAtISO = getUserAccountCreatedAt(currentUser);
+    const createdMs = new Date(createdAtISO).getTime();
+    const minAgeMs = 24 * 60 * 60 * 1000;
+    if (Number.isFinite(createdMs) && getGlobalNowMs() - createdMs < minAgeMs) {
+      return { ok: false, error: 'Аккаунту должно быть не менее 24 часов для отправки заявки' };
+    }
+
+    if (myUserVerification?.status === 'REJECTED' && myUserVerification.rejectedAt) {
+      const cooldownEnd = new Date(myUserVerification.rejectedAt).getTime() + 7 * 24 * 60 * 60 * 1000;
+      if (getGlobalNowMs() < cooldownEnd) {
+        return { ok: false, error: 'Повторную заявку можно отправить через 7 дней после отклонения' };
+      }
+    }
+
+    const nowISO = new Date(getGlobalNowMs()).toISOString();
+    const newReq: UserVerificationRequest = {
+      id: `uv_${currentUser.id}_${Date.now()}`,
+      userId: currentUser.id,
+      username: currentUser.username,
+      displayName: currentUser.displayName || currentUser.username,
+      avatar: currentUser.avatarThumb || currentUser.avatar,
+      telegramUsername: `@${cleanTelegram}`,
+      deviceCount: cleanDevices,
+      accountCreatedAt: createdAtISO,
+      listeningHistory: params.listeningHistory,
+      rulesAccepted: true,
+      status: 'PENDING',
+      submittedAt: nowISO,
+    };
+
+    const existingLocal = StorageService.load<UserVerificationRequest[]>('huevify_user_verifications', []);
+    const updatedList = [newReq, ...existingLocal.filter(r => r.userId !== currentUser.id)];
+    setUserVerificationRequests(updatedList);
+    setMyUserVerification(newReq);
+    StorageService.save('huevify_user_verifications', updatedList);
+    setUserVerificationPromptOpen(false);
+
+    if (isSupabaseConfigured()) {
+      const ok = await SupabaseService.saveUserVerificationRequest(newReq);
+      if (!ok) {
+        showNotification('Заявка сохранена локально. Выполните SQL-миграцию user_verifications в Supabase для синхронизации.', 'info');
+      } else {
+        showNotification('Заявка на подтверждение аккаунта отправлена', 'success');
+      }
+    } else {
+      showNotification('Заявка на подтверждение аккаунта отправлена', 'success');
+    }
+
+    return { ok: true };
+  }, [currentUser, getUserAccountCreatedAt, myUserVerification, showNotification]);
+
+  const updateUserVerificationStatus = useCallback(async (
+    id: string,
+    status: UserVerificationStatus,
+    rejectionReason?: string
+  ): Promise<boolean> => {
+    const target = userVerificationRequests.find(r => r.id === id);
+    if (!target) return false;
+    const nowISO = new Date(getGlobalNowMs()).toISOString();
+    const updatedReq: UserVerificationRequest = {
+      ...target,
+      status,
+      reviewedAt: status === 'PENDING' ? undefined : nowISO,
+      rejectedAt: status === 'REJECTED' ? nowISO : undefined,
+      rejectionReason: status === 'REJECTED' ? (rejectionReason?.trim() || undefined) : undefined,
+    };
+
+    const nextList = userVerificationRequests.map(r => r.id === id ? updatedReq : r);
+    setUserVerificationRequests(nextList);
+    StorageService.save('huevify_user_verifications', nextList);
+    if (currentUser?.id === updatedReq.userId) {
+      setMyUserVerification(updatedReq);
+    }
+
+    if (isSupabaseConfigured()) {
+      const saved = await SupabaseService.saveUserVerificationRequest(updatedReq);
+      if (!saved) {
+        showNotification('Не удалось обновить статус в базе данных (проверьте таблицу user_verifications)', 'error');
+        return false;
+      }
+    }
+    const labelMap: Record<UserVerificationStatus, string> = {
+      PENDING: 'Ожидает рассмотрения',
+      IN_REVIEW: 'На рассмотрении',
+      APPROVED: 'Принято',
+      REJECTED: 'Отклонено',
+    };
+    showNotification(`Статус заявки обновлён: ${labelMap[status]}`, 'success');
+    return true;
+  }, [userVerificationRequests, currentUser?.id, showNotification]);
+
+  const applyUserStreamRestriction = useCallback(async (params: {
+    user: PublicUserSummary;
+    durationLabel: string;
+    restrictedUntil: string;
+    reason: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    const cleanReason = params.reason.trim();
+    if (!cleanReason) {
+      return { ok: false, error: 'Укажите причину ограничения' };
+    }
+    const untilMs = new Date(params.restrictedUntil).getTime();
+    if (!Number.isFinite(untilMs) || untilMs <= getGlobalNowMs()) {
+      return { ok: false, error: 'Дата окончания ограничения должна быть в будущем' };
+    }
+
+    const nowISO = new Date(getGlobalNowMs()).toISOString();
+    // Deactivate previous active restrictions for this user locally/remotely
+    const previousActive = userStreamRestrictions.filter(r => r.userId === params.user.id && r.isActive);
+    const newRestriction: UserStreamRestriction = {
+      id: `usr_${params.user.id}_${Date.now()}`,
+      userId: params.user.id,
+      username: params.user.username,
+      displayName: params.user.displayName || params.user.username,
+      reason: cleanReason,
+      durationLabel: params.durationLabel.trim() || 'Временно',
+      restrictedFrom: nowISO,
+      restrictedUntil: new Date(untilMs).toISOString(),
+      isActive: true,
+      createdBy: currentModerator?.username || 'moderator',
+    };
+
+    const nextList = [
+      newRestriction,
+      ...userStreamRestrictions.map(r =>
+        r.userId === params.user.id && r.isActive
+          ? { ...r, isActive: false, liftedAt: nowISO }
+          : r
+      ),
+    ];
+    setUserStreamRestrictions(nextList);
+    StorageService.save('huevify_user_restrictions', nextList);
+    if (currentUser?.id === params.user.id) {
+      setMyActiveRestriction(newRestriction);
+    }
+
+    if (isSupabaseConfigured()) {
+      for (const prev of previousActive) {
+        await SupabaseService.liftUserStreamRestriction(prev.id).catch(() => false);
+      }
+      const saved = await SupabaseService.saveUserStreamRestriction(newRestriction);
+      if (!saved) {
+        showNotification('Сохранено локально. Проверьте таблицу user_stream_restrictions в Supabase.', 'info');
+      } else {
+        showNotification(`Ограничение для @${params.user.username} применено`, 'success');
+      }
+    } else {
+      showNotification(`Ограничение для @${params.user.username} применено`, 'success');
+    }
+
+    return { ok: true };
+  }, [userStreamRestrictions, currentModerator?.username, currentUser?.id, showNotification]);
+
+  const liftUserStreamRestriction = useCallback(async (restrictionId: string): Promise<boolean> => {
+    const nowISO = new Date(getGlobalNowMs()).toISOString();
+    const target = userStreamRestrictions.find(r => r.id === restrictionId);
+    const nextList = userStreamRestrictions.map(r =>
+      r.id === restrictionId ? { ...r, isActive: false, liftedAt: nowISO } : r
+    );
+    setUserStreamRestrictions(nextList);
+    StorageService.save('huevify_user_restrictions', nextList);
+    if (target && currentUser?.id === target.userId && myActiveRestriction?.id === restrictionId) {
+      setMyActiveRestriction(null);
+    }
+    if (isSupabaseConfigured()) {
+      const ok = await SupabaseService.liftUserStreamRestriction(restrictionId);
+      if (!ok) {
+        showNotification('Не удалось снять ограничение в базе данных', 'error');
+        return false;
+      }
+    }
+    showNotification('Ограничение снято', 'success');
+    return true;
+  }, [userStreamRestrictions, currentUser?.id, myActiveRestriction?.id, showNotification]);
 
   // --- Load User-Specific Data when currentUser changes ---
   useEffect(() => {
@@ -5143,12 +5672,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               console.warn('Check existing user error:', e);
           }
       }
-      const user: User = { ...newUser, username: trimmedUser, id: `user_${Date.now()}` };
+      const nowISO = new Date(getGlobalNowMs()).toISOString();
+      const user: User = { ...newUser, username: trimmedUser, id: `user_${Date.now()}`, createdAt: nowISO };
       const safeUser = { ...user, password: '' };
       const updatedUsers = [...users.map(existing => ({ ...existing, password: '' })), safeUser];
       StorageService.save('huevify_users', updatedUsers);
+      setMyAccountCreatedAtRemote(nowISO);
+      setMyUserVerification(null);
+      setMyActiveRestriction(null);
+      setMyUserVerificationLoaded(true);
+      verificationPromptShownForRef.current = user.id;
       setCurrentUser(safeUser);
       StorageService.save('huevify_current_user', safeUser);
+      setUserVerificationPromptOpen(true);
       if (isSupabaseConfigured()) {
           SupabaseService.saveUser(user).catch(e => console.warn('Supabase register user error:', e));
       }
@@ -6195,15 +6731,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Record verified stream in local anti-farming history
     recordStreamHistory(track.id);
 
-    // Random plays multiplier: 1 listen = +100..10000 plays
-    const addedPlays = Math.floor(Math.random() * (10000 - 100 + 1)) + 100;
+    // Check if current user is approved AND has no active stream restriction
+    const activeRest = myActiveRestrictionRef.current;
+    const isActivelyRestricted = Boolean(
+      activeRest &&
+      activeRest.isActive &&
+      new Date(activeRest.restrictedUntil).getTime() > getGlobalNowMs()
+    );
+    const isApprovedUser = myUserVerificationRef.current?.status === 'APPROVED';
+    const shouldLogZero = !currentUser || !isApprovedUser || isActivelyRestricted;
+
+    // Random plays multiplier: 1 listen = +100..10000 plays (0 when unverified or restricted)
+    const addedPlays = shouldLogZero ? 0 : (Math.floor(Math.random() * (10000 - 100 + 1)) + 100);
     const currentBasePlays = track.plays || 0;
 
     if (isSupabaseConfigured()) {
         const effectiveUserId = currentUser?.id ? `user_${currentUser.id}` : getOrCreateDeviceId();
         const targetHueq = track.hueq ? track.hueq.trim().toUpperCase() : null;
-        SupabaseService.recordPlayLog(track.id, effectiveUserId, addedPlays, currentBasePlays)
+        SupabaseService.recordPlayLog(track.id, effectiveUserId, addedPlays, currentBasePlays, shouldLogZero)
           .then((updatedPlays) => {
+            if (shouldLogZero) return; // Do not increment public track plays or charts
             if (typeof updatedPlays !== 'number' || !Number.isFinite(updatedPlays)) return;
             const storedPlays = StorageService.load<Record<string, number>>('huevify_plays', {});
             const nextStored = { ...storedPlays };
@@ -6239,16 +6786,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Offline / no-Supabase local fallback
     const targetHueq = track.hueq ? track.hueq.trim().toUpperCase() : null;
 
-    setTracks(prev => {
-        const updated = prev.map(t => {
-            const isMatch = t.id === track.id || Boolean(targetHueq && t.hueq && t.hueq.trim().toUpperCase() === targetHueq);
-            return isMatch ? { ...t, plays: (t.plays || 0) + addedPlays } : t;
-        });
-        const playCounts = updated.reduce((acc, t) => ({ ...acc, [t.id]: t.plays }), {});
-        StorageService.save('huevify_plays', playCounts);
-        notifySync('TRACKS_UPDATE');
-        return updated;
-    });
+    if (!shouldLogZero) {
+      setTracks(prev => {
+          const updated = prev.map(t => {
+              const isMatch = t.id === track.id || Boolean(targetHueq && t.hueq && t.hueq.trim().toUpperCase() === targetHueq);
+              return isMatch ? { ...t, plays: (t.plays || 0) + addedPlays } : t;
+          });
+          const playCounts = updated.reduce((acc, t) => ({ ...acc, [t.id]: t.plays }), {});
+          StorageService.save('huevify_plays', playCounts);
+          notifySync('TRACKS_UPDATE');
+          return updated;
+      });
+    }
 
     const localLogs = StorageService.load<Array<{ trackId: string; plays: number; timestamp: number }>>('huevify_play_logs', []);
     localLogs.push({ trackId: track.id, plays: addedPlays, timestamp: Date.now() });
@@ -7806,6 +8355,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       registerArtist, registerModerator, loginArtistOrMod, logoutArtistHub, submitRelease, submitProfileEdit, deleteRelease, completeAnnouncementTransition, deleteLegacyTrack, updateReleaseRequest, deleteArtistAccount, changeArtistPassword, changeModeratorPassword,
       approveArtist, rejectArtist, approveRelease, rejectRelease, approveProfileEdit, rejectProfileEdit,
       verificationRequests, submitVerificationRequest, startReviewVerificationRequest, approveVerificationRequest, rejectVerificationRequest, getArtistVerificationCriteria,
+      userVerificationRequests, myUserVerification, myUserVerificationLoaded, userStreamRestrictions, myActiveRestriction, isUserStreamCountable, usersDirectory,
+      isUserVerificationPromptOpen, setUserVerificationPromptOpen, isUserVerificationModalOpen, setUserVerificationModalOpen, isRestrictionNoticeOpen, setRestrictionNoticeOpen,
+      getUserAccountCreatedAt, getUserListeningHistory7Days, submitUserVerificationRequest, updateUserVerificationStatus, applyUserStreamRestriction, liftUserStreamRestriction, refreshUserModerationData,
       editorialPlaylists, editorialSubmissions, submitEditorialTrackRequest, markEditorialDecisionsSeen, approveEditorialSubmission, rejectEditorialSubmission, updateEditorialPlaylistTracks,
       releaseRequests, profileEditRequests, hasModerator, existingArtists, getTrackByHueq,
       tracks, setTracks, albums, playlists, recommendations, dailyMix, recentlyPlayed, recentContexts, followedArtists, currentTrack, setCurrentTrack, currentQueue, isPlaying, playMode, isShuffle, volume, progress, duration, view,

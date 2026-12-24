@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Wrapped2026Summary, WrappedArtistRankItem } from '../../types';
 import { CheckCircle, Disc, Gift } from '../Icons.tsx';
 import { SoundStatusEmblem } from './SoundStatusEmblem.tsx';
+import { useStore } from '../../context/StoreContext.tsx';
 
 export const useWrappedCountUp = (target: number, active: boolean, durationMs = 1750, delayMs = 1200): number => {
   const [val, setVal] = useState(active ? 0 : target);
@@ -171,7 +172,7 @@ const EmptyWrappedNotice: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
-const formatDateRu = (dateKeyOrTs: string | number): string => {
+const formatDateLocale = (dateKeyOrTs: string | number, isEn = false): string => {
   const d =
     typeof dateKeyOrTs === 'number'
       ? new Date(dateKeyOrTs)
@@ -179,11 +180,11 @@ const formatDateRu = (dateKeyOrTs: string | number): string => {
           const [y, m, day] = dateKeyOrTs.split('-').map(Number);
           return new Date(y, (m || 1) - 1, day || 1);
         })();
-  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+  return d.toLocaleDateString(isEn ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
 };
 
-const formatTimeRu = (ts: number): string =>
-  new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const formatTimeLocale = (ts: number, isEn = false): string =>
+  new Date(ts).toLocaleTimeString(isEn ? 'en-US' : 'ru-RU', { hour: '2-digit', minute: '2-digit' });
 
 const hashString = (str: string): number => {
   let h = 2166136261;
@@ -205,6 +206,8 @@ export const FirstPlayEyeScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const fp = summary.firstPlay;
   const [eyelidsDone, setEyelidsDone] = useState(!isActiveSlide);
 
@@ -259,16 +262,16 @@ export const FirstPlayEyeScreen: React.FC<{
 
       {/* Blurry waking-up wrapper over all Screen 03 contents */}
       <div className={isActiveSlide ? 'wrapped-eye-content' : ''}>
-        <ScreenKicker num="03" label="ПЕРВЫЙ ТРЕК СЕЗОНА" accent="cobalt" />
+        <ScreenKicker num="03" label={isEn ? 'FIRST TRACK OF SEASON' : 'ПЕРВЫЙ ТРЕК СЕЗОНА'} accent="cobalt" />
         <h2
           className={`wrapped-block font-display font-black uppercase leading-tight ${CHROME_TEXT_CLASS}`}
           style={{ ...stagger(750), fontSize: 'clamp(1.35rem, 3.8vw, 2.4rem)' }}
         >
-          Помните, с чего всё началось?
+          {isEn ? 'Remember where it all began?' : 'Помните, с чего всё началось?'}
         </h2>
 
         {!fp ? (
-          <EmptyWrappedNotice message="Первый трек периода 10 сен — 14 дек ещё не определён." />
+          <EmptyWrappedNotice message={isEn ? 'First track from Sep 10 — Dec 14 has not been determined yet.' : 'Первый трек периода 10 сен — 14 дек ещё не определён.'} />
         ) : (
           <div
             className="wrapped-block mt-5 sm:mt-6 bg-[#0B0C11]/90 border border-white/12 rounded-lg p-5 sm:p-7 flex flex-col sm:flex-row items-center gap-6 sm:gap-8 shadow-[0_24px_60px_rgba(0,0,0,0.7)]"
@@ -286,7 +289,7 @@ export const FirstPlayEyeScreen: React.FC<{
             <div className="min-w-0 flex-1 text-center sm:text-left">
               <div className="wrapped-block mb-3 flex justify-center sm:justify-start" style={stagger(1550)}>
                 <SkewedTag variant="cobalt">
-                  {formatDateRu(fp.timestamp)} · {formatTimeRu(fp.timestamp)}
+                  {formatDateLocale(fp.timestamp, isEn)} · {formatTimeLocale(fp.timestamp, isEn)}
                 </SkewedTag>
               </div>
               <h3
@@ -300,11 +303,11 @@ export const FirstPlayEyeScreen: React.FC<{
               </p>
               {fp.album && (
                 <p className="wrapped-block mt-0.5 text-xs sm:text-sm text-zinc-400 font-sans" style={stagger(2700)}>
-                  из релиза «{fp.album}»
+                  {isEn ? `from "${fp.album}"` : `из релиза «${fp.album}»`}
                 </p>
               )}
               <div className="wrapped-block mt-4 pt-3 border-t border-white/12 text-xs sm:text-sm text-zinc-300" style={stagger(2950)}>
-                Именно эта композиция открыла вашу историю в Huevify.
+                {isEn ? 'This track opened your story on Huevify.' : 'Именно эта композиция открыла вашу историю в Huevify.'}
               </div>
             </div>
           </div>
@@ -321,12 +324,14 @@ export const SoundStatusRevealScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const ss = summary.soundStatus;
   const top3CoverItems = summary.topTracks.slice(0, 3).map(t => ({ url: t.cover, title: t.title }));
   const rarityLabelMap = {
-    COMMON: 'Частый статус',
-    UNCOMMON: 'Нечастый статус',
-    RARE: 'Редкий статус',
+    COMMON: isEn ? 'Common status' : 'Частый статус',
+    UNCOMMON: isEn ? 'Uncommon status' : 'Нечастый статус',
+    RARE: isEn ? 'Rare status' : 'Редкий статус',
   };
 
   const qualified = Boolean(ss.qualified && ss.primary);
@@ -375,7 +380,7 @@ export const SoundStatusRevealScreen: React.FC<{
                   </div>
                 </div>
                 <p className="mt-6 font-sans text-xs sm:text-sm font-bold uppercase tracking-[0.26em] text-[#D9FF00]">
-                  Определяем ваш звуковой код...
+                  {isEn ? 'Decoding your sound code...' : 'Определяем ваш звуковой код...'}
                 </p>
               </div>
             )}
@@ -402,23 +407,25 @@ export const SoundStatusRevealScreen: React.FC<{
 
       {/* Main Content Card (appears smoothly behind the fullscreen flash) */}
       <div className={phase === 'spin' ? 'opacity-0 pointer-events-none' : 'opacity-100 transition-opacity duration-300'}>
-        <ScreenKicker num="09" label="ЗВУКОВОЙ СТАТУС" accent="lime" />
+        <ScreenKicker num="09" label={isEn ? 'SOUND STATUS' : 'ЗВУКОВОЙ СТАТУС'} accent="lime" />
         <h2
           className={`wrapped-block font-display font-black uppercase leading-tight mb-4 ${CHROME_TEXT_CLASS}`}
           style={{ ...stagger(180), fontSize: 'clamp(1.25rem, 3.4vw, 2.05rem)' }}
         >
-          По вашим привычкам мы определили тип...
+          {isEn ? 'Based on your habits, we found your type...' : 'По вашим привычкам мы определили тип...'}
         </h2>
 
         {!qualified || !ss.primary ? (
           <div className="wrapped-block bg-[#0B0C11]/90 border border-white/12 rounded-lg p-5 sm:p-7" style={stagger(450)}>
             <h3 className="font-display text-xl sm:text-3xl font-black uppercase text-white">
-              Статус ещё формируется
+              {isEn ? 'Status still forming' : 'Статус ещё формируется'}
             </h3>
             <p className="mt-2.5 text-xs sm:text-sm text-zinc-300 leading-relaxed">
-              Чтобы определить ваш точный Huevify Sound Status, нужно минимум 10 прослушиваний и 3 разных трека. Сейчас у вас:{' '}
+              {isEn
+                ? 'To determine your exact Huevify Sound Status, you need at least 10 plays and 3 different tracks. Right now you have: '
+                : 'Чтобы определить ваш точный Huevify Sound Status, нужно минимум 10 прослушиваний и 3 разных трека. Сейчас у вас: '}
               <span className="text-[#D9FF00] font-bold tabular-nums">
-                {summary.totalListens} просл. / {summary.uniqueTracksCount} треков
+                {summary.totalListens} {isEn ? 'plays' : 'просл.'} / {summary.uniqueTracksCount} {isEn ? 'tracks' : 'треков'}
               </span>.
             </p>
           </div>
@@ -447,13 +454,15 @@ export const SoundStatusRevealScreen: React.FC<{
                   className={`wrapped-block font-display font-black uppercase leading-none ${CHROME_TEXT_CLASS}`}
                   style={{ ...stagger(650), fontSize: 'clamp(1.45rem, 4.2vw, 2.55rem)' }}
                 >
-                  {ss.primary.titleRu}
+                  {isEn ? ss.primary.titleEn : ss.primary.titleRu}
                 </h3>
                 <p className="wrapped-block mt-2.5 text-xs sm:text-sm text-zinc-200 leading-relaxed" style={stagger(880)}>
-                  {ss.primary.descriptionRu}
+                  {isEn ? ss.primary.descriptionEn : ss.primary.descriptionRu}
                 </p>
                 <div className="wrapped-block mt-3 flex flex-wrap items-center justify-center sm:justify-between gap-3" style={stagger(1100)}>
-                  <p className="text-[11px] text-zinc-400">Критерий: {ss.primary.criteriaRu}</p>
+                  <p className="text-[11px] text-zinc-400">
+                    {isEn ? `Criteria: ${ss.primary.criteriaEn}` : `Критерий: ${ss.primary.criteriaRu}`}
+                  </p>
                   <CoverFan covers={top3CoverItems.slice(0, 2)} baseDelay={1200} stepMs={180} />
                 </div>
               </div>
@@ -466,11 +475,15 @@ export const SoundStatusRevealScreen: React.FC<{
               >
                 <div>
                   <span className="text-[10px] uppercase tracking-[0.16em] text-[#D9FF00] font-extrabold">
-                    ВТОРОЙ ТИП · {ss.secondary.codeName}
+                    {isEn ? `SECONDARY TYPE · ${ss.secondary.codeName}` : `ВТОРОЙ ТИП · ${ss.secondary.codeName}`}
                   </span>
-                  <div className="font-sans text-sm sm:text-base font-bold text-white">{ss.secondary.titleRu}</div>
+                  <div className="font-sans text-sm sm:text-base font-bold text-white">
+                    {isEn ? ss.secondary.titleEn : ss.secondary.titleRu}
+                  </div>
                 </div>
-                <p className="text-xs text-zinc-300 sm:max-w-md">{ss.secondary.descriptionRu}</p>
+                <p className="text-xs text-zinc-300 sm:max-w-md">
+                  {isEn ? ss.secondary.descriptionEn : ss.secondary.descriptionRu}
+                </p>
               </div>
             )}
           </div>
@@ -487,6 +500,8 @@ export const ArtistsCloudScreen: React.FC<{
   summary: Wrapped2026Summary;
   animatedArtistsCount: number;
 }> = ({ summary, animatedArtistsCount }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   // Use full allArtists list if available; deterministically shuffle so #1 is NEVER spoiled!
   const unrankedFloatingArtists = useMemo<WrappedArtistRankItem[]>(() => {
     const pool = (summary.allArtists && summary.allArtists.length > 0 ? summary.allArtists : summary.topArtists).slice();
@@ -514,29 +529,33 @@ export const ArtistsCloudScreen: React.FC<{
 
   return (
     <div className="flex flex-col justify-center h-full w-full max-w-4xl mx-auto">
-      <ScreenKicker num="10" label="ОТКРЫТИЕ АРТИСТОВ" accent="cobalt" />
+      <ScreenKicker num="10" label={isEn ? 'ARTIST DISCOVERY' : 'ОТКРЫТИЕ АРТИСТОВ'} accent="cobalt" />
       <h2
         className={`wrapped-block font-display font-black uppercase leading-tight ${CHROME_TEXT_CLASS}`}
         style={{ ...stagger(440), fontSize: 'clamp(1.35rem, 3.8vw, 2.35rem)' }}
       >
-        Сколько голосов звучало для вас
+        {isEn ? 'How many voices played for you' : 'Сколько голосов звучало для вас'}
       </h2>
 
       <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
         <div className="wrapped-block bg-[#0B0C11]/90 border border-white/12 rounded-lg p-4 sm:p-5" style={stagger(980)}>
-          <SkewedTag variant="lime">ВСЕГО АРТИСТОВ</SkewedTag>
+          <SkewedTag variant="lime">{isEn ? 'TOTAL ARTISTS' : 'ВСЕГО АРТИСТОВ'}</SkewedTag>
           <div className={`mt-2 font-display text-4xl sm:text-5xl font-black tabular-nums ${CHROME_TEXT_CLASS}`}>
             {animatedArtistsCount}
           </div>
-          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">разных исполнителей за 10 сен — 14 дек 2026</p>
+          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">
+            {isEn ? 'different artists from Sep 10 — Dec 14, 2026' : 'разных исполнителей за 10 сен — 14 дек 2026'}
+          </p>
         </div>
 
         <div className="wrapped-block bg-[#0B0C11]/90 border border-white/12 rounded-lg p-4 sm:p-5" style={stagger(1520)}>
-          <SkewedTag variant="emerald">ШИРОТА ВЫБОРА</SkewedTag>
+          <SkewedTag variant="emerald">{isEn ? 'RANGE OF TASTE' : 'ШИРОТА ВЫБОРА'}</SkewedTag>
           <div className="mt-2 font-display text-4xl sm:text-5xl font-black text-white tabular-nums">
             {summary.discoveredArtistsCount}
           </div>
-          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">артистов в вашей сезонной вселенной</p>
+          <p className="mt-1.5 text-xs sm:text-sm text-zinc-300">
+            {isEn ? 'artists in your seasonal universe' : 'артистов в вашей сезонной вселенной'}
+          </p>
         </div>
       </div>
 
@@ -604,6 +623,8 @@ export const GiftTrackRevealScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const t1 = summary.topTracks[0];
   // 0: top bow, 1: cobalt ribbon, 2: emerald ribbon, 3: gift opening smoothly, 4: card settled
   const [unwrapStep, setUnwrapStep] = useState<number>(isActiveSlide ? 0 : 4);
@@ -674,25 +695,34 @@ export const GiftTrackRevealScreen: React.FC<{
   };
 
   const stepMeta = [
-    { label: 'СЛОЙ 1 / 3 · РАЗВЯЖИТЕ БАНТ', hint: 'Проведите пальцем по банту или нажмите' },
-    { label: 'СЛОЙ 2 / 3 · СНИМИТЕ ЛЕНТУ', hint: 'Смахните или нажмите на синюю ленту' },
-    { label: 'СЛОЙ 3 / 3 · ОТКРОЙТЕ ПОДАРОК', hint: 'Последнее касание — и главный трек ваш!' },
+    {
+      label: isEn ? 'LAYER 1 / 3 · UNTIE THE BOW' : 'СЛОЙ 1 / 3 · РАЗВЯЖИТЕ БАНТ',
+      hint: isEn ? 'Swipe across the bow or tap' : 'Проведите пальцем по банту или нажмите',
+    },
+    {
+      label: isEn ? 'LAYER 2 / 3 · REMOVE RIBBON' : 'СЛОЙ 2 / 3 · СНИМИТЕ ЛЕНТУ',
+      hint: isEn ? 'Swipe or tap the blue ribbon' : 'Смахните или нажмите на синюю ленту',
+    },
+    {
+      label: isEn ? 'LAYER 3 / 3 · OPEN THE GIFT' : 'СЛОЙ 3 / 3 · ОТКРОЙТЕ ПОДАРОК',
+      hint: isEn ? 'One last tap — reveal your top track!' : 'Последнее касание — и главный трек ваш!',
+    },
   ];
 
   const activeStepMeta = stepMeta[Math.min(unwrapStep, 2)];
 
   return (
     <div className="flex flex-col justify-center h-full w-full max-w-4xl mx-auto">
-      <ScreenKicker num="14" label="ТРЕК ГОДА #1" accent="lime" />
+      <ScreenKicker num="14" label={isEn ? 'TRACK OF THE YEAR #1' : 'ТРЕК ГОДА #1'} accent="lime" />
       <h2
         className={`wrapped-block font-display font-black uppercase leading-tight mb-4 ${CHROME_TEXT_CLASS}`}
         style={{ ...stagger(440), fontSize: 'clamp(1.25rem, 3.4vw, 2rem)' }}
       >
-        Трек, который вы включали снова и снова...
+        {isEn ? 'The track you played on repeat...' : 'Трек, который вы включали снова и снова...'}
       </h2>
 
       {!t1 ? (
-        <EmptyWrappedNotice message="Главный трек сезона ещё не определён." />
+        <EmptyWrappedNotice message={isEn ? 'Top track of the season has not been determined yet.' : 'Главный трек сезона ещё не определён.'} />
       ) : (
         <div className="relative min-h-[300px] sm:min-h-[330px]">
           {/* Soft celebratory radial glow bridging box opening -> track reveal */}
@@ -728,7 +758,7 @@ export const GiftTrackRevealScreen: React.FC<{
 
               <div className="min-w-0 flex-1 text-center sm:text-left">
                 <div className="mb-2 flex justify-center sm:justify-start">
-                  <SkewedTag variant="lime">ГЛАВНАЯ ПЕСНЯ СЕЗОНА</SkewedTag>
+                  <SkewedTag variant="lime">{isEn ? 'SONG OF THE SEASON' : 'ГЛАВНАЯ ПЕСНЯ СЕЗОНА'}</SkewedTag>
                 </div>
                 <h3
                   className={`font-display font-black leading-tight break-words ${CHROME_TEXT_CLASS}`}
@@ -742,22 +772,22 @@ export const GiftTrackRevealScreen: React.FC<{
 
                 <div className="mt-4 grid grid-cols-3 gap-3 pt-3 border-t border-white/12 tabular-nums">
                   <div>
-                    <div className="text-[10px] uppercase text-zinc-400">Включений</div>
+                    <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Plays' : 'Включений'}</div>
                     <div className="font-display text-xl sm:text-2xl font-black text-[#D9FF00]">
                       {animatedTopTrackListens}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-zinc-400">Минут</div>
+                    <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Minutes' : 'Минут'}</div>
                     <div className="font-display text-xl sm:text-2xl font-black text-white">{t1.minutes}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] uppercase text-zinc-400">Пик дня</div>
+                    <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Peak day' : 'Пик дня'}</div>
                     <div className="font-display text-xl sm:text-2xl font-black text-[#1ED760]">{t1.peakDayCount}×</div>
                   </div>
                 </div>
                 <p className="mt-3 text-[11px] text-zinc-400">
-                  Впервые прозвучал {formatDateRu(t1.firstListenedAt)}
+                  {isEn ? `First played ${formatDateLocale(t1.firstListenedAt, true)}` : `Впервые прозвучал ${formatDateLocale(t1.firstListenedAt, false)}`}
                 </p>
               </div>
             </div>
@@ -791,7 +821,7 @@ export const GiftTrackRevealScreen: React.FC<{
                     advanceUnwrap();
                   }
                 }}
-                aria-label="Открыть подарок с треком года"
+                aria-label={isEn ? 'Open gift with track of the year' : 'Открыть подарок с треком года'}
                 className={`relative select-none bg-[#0B0C11] border border-white/15 rounded-lg p-6 sm:p-9 min-h-[300px] sm:min-h-[330px] flex flex-col items-center justify-center overflow-hidden shadow-[6px_6px_0_#2563EB] transition-all duration-[650ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
                   isUnwrapped
                     ? 'opacity-0 scale-[1.06] blur-[3px] pointer-events-none'
@@ -910,6 +940,8 @@ export const AlbumFlashlightScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const alb1 = summary.topAlbums[0];
   const hasAlbum = Boolean(alb1);
   const [phase, setPhase] = useState<'flashlight' | 'flash' | 'revealed'>(() =>
@@ -976,7 +1008,7 @@ export const AlbumFlashlightScreen: React.FC<{
 
                 <div className="absolute bottom-8 inset-x-0 flex justify-center">
                   <span className="font-sans text-[11px] font-extrabold uppercase tracking-[0.26em] text-[#D9FF00]/90 bg-[#070709]/80 px-3 py-1 border border-white/10">
-                    РЕЛИЗ ГОДА ПРИБЛИЖАЕТСЯ...
+                    {isEn ? 'RELEASE OF THE YEAR APPROACHING...' : 'РЕЛИЗ ГОДА ПРИБЛИЖАЕТСЯ...'}
                   </span>
                 </div>
               </div>
@@ -1003,16 +1035,16 @@ export const AlbumFlashlightScreen: React.FC<{
 
       {/* Phase 3: Settled Banner-styled Album Reveal */}
       <div className={phase === 'flashlight' ? 'opacity-0 pointer-events-none' : 'opacity-100 transition-opacity duration-300'}>
-        <ScreenKicker num="19" label="РЕЛИЗ СЕЗОНА #1" accent="lime" />
+        <ScreenKicker num="19" label={isEn ? 'RELEASE OF SEASON #1' : 'РЕЛИЗ СЕЗОНА #1'} accent="lime" />
         <h2
           className={`wrapped-block font-display font-black uppercase leading-tight mb-4 ${CHROME_TEXT_CLASS}`}
           style={{ ...stagger(140), fontSize: 'clamp(1.25rem, 3.4vw, 2rem)' }}
         >
-          Релиз, в котором вы задержались дольше всего...
+          {isEn ? 'The release you stayed in the longest...' : 'Релиз, в котором вы задержались дольше всего...'}
         </h2>
 
         {!alb1 ? (
-          <EmptyWrappedNotice message="Главный альбом или EP пока не сформирован." />
+          <EmptyWrappedNotice message={isEn ? 'Top album or EP has not been determined yet.' : 'Главный альбом или EP пока не сформирован.'} />
         ) : (
           <div
             className="wrapped-block bg-[#0B0C11]/92 border border-white/14 rounded-lg p-5 sm:p-7 flex flex-col sm:flex-row items-center gap-6 sm:gap-8 shadow-[6px_6px_0_#2563EB]"
@@ -1045,21 +1077,22 @@ export const AlbumFlashlightScreen: React.FC<{
 
               <div className="mt-4 grid grid-cols-3 gap-3 pt-3 border-t border-white/12 tabular-nums">
                 <div className="wrapped-block" style={stagger(780)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Включений</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Plays' : 'Включений'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-white">{animatedTopAlbumListens}</div>
                 </div>
                 <div className="wrapped-block" style={stagger(900)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Минут</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Minutes' : 'Минут'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-[#1ED760]">{alb1.minutes}</div>
                 </div>
                 <div className="wrapped-block" style={stagger(1020)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Треков</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Tracks' : 'Треков'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-[#D9FF00]">{alb1.uniqueTracksListened}</div>
                 </div>
               </div>
               {alb1.favoriteTrackTitle && (
                 <p className="wrapped-block mt-3 text-xs text-zinc-300" style={stagger(1160)}>
-                  Любимый трек с релиза: <span className="text-white font-semibold">«{alb1.favoriteTrackTitle}»</span>
+                  {isEn ? 'Favorite track:' : 'Любимый трек с релиза:'}{' '}
+                  <span className="text-white font-semibold">{isEn ? `"${alb1.favoriteTrackTitle}"` : `«${alb1.favoriteTrackTitle}»`}</span>
                 </p>
               )}
             </div>
@@ -1079,6 +1112,8 @@ export const AuraMorphScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const [r1, g1, b1] = summary.auraPalette.primaryRgb;
   const [r2, g2, b2] = summary.auraPalette.secondaryRgb;
 
@@ -1202,13 +1237,13 @@ export const AuraMorphScreen: React.FC<{
             >
               <div className="wrapped-block" style={stagger(240)}>
                 <div className="font-sans text-[11px] font-extrabold uppercase tracking-[0.28em] text-white/90 mb-2 drop-shadow">
-                  ВАША ЗВУКОВАЯ АУРА
+                  {isEn ? 'YOUR SOUND AURA' : 'ВАША ЗВУКОВАЯ АУРА'}
                 </div>
                 <div
                   className="font-display font-black uppercase leading-tight text-white drop-shadow-[0_6px_24px_rgba(0,0,0,0.4)]"
                   style={{ fontSize: 'clamp(1.6rem, 5.2vw, 3rem)' }}
                 >
-                  {summary.auraPalette.moodRu}
+                  {isEn ? summary.auraPalette.moodEn : summary.auraPalette.moodRu}
                 </div>
               </div>
             </div>
@@ -1227,7 +1262,7 @@ export const AuraMorphScreen: React.FC<{
           showLayout ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <ScreenKicker num="25" label="АУРА ЗВУКА И ФАКТЫ" accent="lime" />
+        <ScreenKicker num="25" label={isEn ? 'SOUND AURA & FACTS' : 'АУРА ЗВУКА И ФАКТЫ'} accent="lime" />
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
           <div className="sm:col-span-5 relative overflow-hidden flex flex-col items-center justify-center bg-[#0B0C11]/92 border border-white/14 rounded-lg p-6 shadow-[5px_5px_0_#2563EB]">
             <BannerStarburst className="absolute right-3 top-3 w-6 h-6 text-[#D9FF00]" />
@@ -1242,19 +1277,19 @@ export const AuraMorphScreen: React.FC<{
               }}
             />
             <div className="relative z-10 mt-3.5 text-[10px] font-bold uppercase tracking-[0.18em] text-[#D9FF00]">
-              ВАША АУРА 2026
+              {isEn ? 'YOUR AURA 2026' : 'ВАША АУРА 2026'}
             </div>
             <div className="relative z-10 mt-0.5 font-sans text-sm sm:text-base font-bold text-white text-center">
-              {summary.auraPalette.moodRu}
+              {isEn ? summary.auraPalette.moodEn : summary.auraPalette.moodRu}
             </div>
           </div>
 
           <div className="sm:col-span-7 space-y-2.5">
             <h2 className={`font-display text-xl sm:text-2xl font-black uppercase ${CHROME_TEXT_CLASS}`}>
-              Отличительные факты
+              {isEn ? 'Standout facts' : 'Отличительные факты'}
             </h2>
             {summary.superlatives.length === 0 ? (
-              <EmptyWrappedNotice message="Специальные отметки появятся по мере накопления привычек прослушивания." />
+              <EmptyWrappedNotice message={isEn ? 'Special highlights will appear as your listening habits grow.' : 'Специальные отметки появятся по мере накопления привычек прослушивания.'} />
             ) : (
               <div className="bg-[#0B0C11]/90 border border-white/12 rounded-lg divide-y divide-white/10">
                 {summary.superlatives.map(sup => (
@@ -1263,8 +1298,8 @@ export const AuraMorphScreen: React.FC<{
                     className="p-3.5 sm:p-4 flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="font-sans text-xs sm:text-sm font-bold text-white">{sup.titleRu}</div>
-                      <div className="text-[11px] text-zinc-400 mt-0.5">{sup.detailRu}</div>
+                      <div className="font-sans text-xs sm:text-sm font-bold text-white">{isEn ? sup.titleEn : sup.titleRu}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">{isEn ? sup.detailEn : sup.detailRu}</div>
                     </div>
                     <div className="font-display text-xl font-black text-[#D9FF00] tabular-nums shrink-0">
                       {sup.metric}
@@ -1287,6 +1322,8 @@ export const TopArtistPaparazziScreen: React.FC<{
   summary: Wrapped2026Summary;
   isActiveSlide: boolean;
 }> = ({ summary, isActiveSlide }) => {
+  const { appSettings } = useStore();
+  const isEn = appSettings?.language === 'English';
   const art1 = summary.topArtists[0];
   const hasArtist = Boolean(art1);
 
@@ -1381,13 +1418,13 @@ export const TopArtistPaparazziScreen: React.FC<{
                 />
                 <div className="wrapped-block relative z-10" style={stagger(80)}>
                   <div className="font-sans text-[10px] sm:text-xs font-extrabold uppercase tracking-[0.32em] text-[#D9FF00] mb-3">
-                    ГЛАВНАЯ РОЛЬ СЕЗОНА
+                    {isEn ? 'STARRING ROLE OF SEASON' : 'ГЛАВНАЯ РОЛЬ СЕЗОНА'}
                   </div>
                   <h2
                     className={`font-display font-black uppercase leading-tight ${CHROME_TEXT_CLASS}`}
                     style={{ fontSize: 'clamp(1.75rem, 5.6vw, 3.3rem)' }}
                   >
-                    Но один голос......
+                    {isEn ? 'But one voice......' : 'Но один голос......'}
                   </h2>
                 </div>
               </div>
@@ -1496,16 +1533,16 @@ export const TopArtistPaparazziScreen: React.FC<{
             : 'opacity-100 transition-opacity duration-300'
         }
       >
-        <ScreenKicker num="11" label="АРТИСТ СЕЗОНА #1" accent="lime" />
+        <ScreenKicker num="11" label={isEn ? 'ARTIST OF SEASON #1' : 'АРТИСТ СЕЗОНА #1'} accent="lime" />
         <h2
           className={`wrapped-block font-display font-black uppercase leading-tight mb-4 ${CHROME_TEXT_CLASS}`}
           style={{ ...stagger(140), fontSize: 'clamp(1.25rem, 3.4vw, 2rem)' }}
         >
-          Но один голос звучал чаще всех...
+          {isEn ? 'But one voice played more than anyone...' : 'Но один голос звучал чаще всех...'}
         </h2>
 
         {!art1 ? (
-          <EmptyWrappedNotice message="Топ-артист ещё не определён." />
+          <EmptyWrappedNotice message={isEn ? 'Top artist has not been determined yet.' : 'Топ-артист ещё не определён.'} />
         ) : (
           <div
             className="wrapped-block bg-[#0B0C11]/92 border border-white/14 rounded-lg p-5 sm:p-7 flex flex-col sm:flex-row items-center gap-6 sm:gap-8 shadow-[6px_6px_0_#2563EB]"
@@ -1526,7 +1563,7 @@ export const TopArtistPaparazziScreen: React.FC<{
                 className="wrapped-block flex items-center justify-center sm:justify-start gap-2.5 mb-2"
                 style={stagger(440)}
               >
-                <SkewedTag variant="cobalt">ВАШ #1 АРТИСТ</SkewedTag>
+                <SkewedTag variant="cobalt">{isEn ? 'YOUR #1 ARTIST' : 'ВАШ #1 АРТИСТ'}</SkewedTag>
                 {art1.isVerified && <CheckCircle size={15} className="text-[#1ED760]" />}
               </div>
               <h3
@@ -1538,15 +1575,15 @@ export const TopArtistPaparazziScreen: React.FC<{
 
               <div className="mt-4 grid grid-cols-3 gap-3 pt-3 border-t border-white/12 tabular-nums">
                 <div className="wrapped-block" style={stagger(720)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Включений</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Plays' : 'Включений'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-white">{animatedTopArtistListens}</div>
                 </div>
                 <div className="wrapped-block" style={stagger(860)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Минут</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Minutes' : 'Минут'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-[#1ED760]">{art1.minutes}</div>
                 </div>
                 <div className="wrapped-block" style={stagger(1000)}>
-                  <div className="text-[10px] uppercase text-zinc-400">Доля</div>
+                  <div className="text-[10px] uppercase text-zinc-400">{isEn ? 'Share' : 'Доля'}</div>
                   <div className="font-display text-xl sm:text-2xl font-black text-[#D9FF00]">{art1.sharePercent}%</div>
                 </div>
               </div>
@@ -1565,7 +1602,8 @@ export const TopArtistPaparazziScreen: React.FC<{
                     />
                   )}
                   <span className="text-xs text-zinc-300">
-                    Главный трек: <span className="text-white font-semibold">«{art1.topTrackTitle}»</span>
+                    {isEn ? 'Top track:' : 'Главный трек:'}{' '}
+                    <span className="text-white font-semibold">{isEn ? `"${art1.topTrackTitle}"` : `«${art1.topTrackTitle}»`}</span>
                   </span>
                 </div>
               )}

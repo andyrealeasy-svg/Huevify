@@ -18,7 +18,10 @@ const formatPlays = (plays?: number) => {
   return new Intl.NumberFormat('en-US').format(plays || 0);
 };
 
-const formatPersonalPlaysRu = (count: number) => {
+const formatPersonalPlays = (count: number, isEn: boolean) => {
+  if (isEn) {
+    return `${count.toLocaleString('en-US')} ${count === 1 ? 'play' : 'plays'}`;
+  }
   const mod100 = count % 100;
   const mod10 = count % 10;
   let word = 'прослушиваний';
@@ -104,6 +107,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     trackPlaysStatus
   } = useStore();
 
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -128,12 +132,12 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   );
 
   const displayTitle = isRowDisabled && hideMetadata
-    ? `${t('trackWord', 'Трек')} ${index !== undefined ? index + 1 : ''}`
+    ? `${t('trackWord', isEn ? 'Track' : 'Трек')} ${index !== undefined ? index + 1 : ''}`
     : track.title;
 
   const handleRowClick = () => {
     if (isRowDisabled) {
-      showNotification(t('trackAvailableOnRelease', 'Этот трек станет доступен после релиза'), 'info');
+      showNotification(t('trackAvailableOnRelease', isEn ? 'This track will be available after release' : 'Этот трек станет доступен после релиза'), 'info');
       return;
     }
     if (isCurrent) {
@@ -163,10 +167,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       const trackUrl = `${window.location.origin}/#track=${track.id}`;
       navigator.clipboard.writeText(trackUrl);
       setCopied(true);
-      showNotification(t('linkCopied', 'Ссылка скопирована в буфер обмена'), 'success');
+      showNotification(t('linkCopied', isEn ? 'Link copied to clipboard' : 'Ссылка скопирована в буфер обмена'), 'success');
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      showNotification('Не удалось скопировать ссылку', 'error');
+      showNotification(isEn ? 'Failed to copy link' : 'Не удалось скопировать ссылку', 'error');
     }
   };
 
@@ -174,7 +178,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     e.stopPropagation();
     setMenuOpen(false);
     playNext(track);
-    showNotification(t('addedToQueue', 'Трек добавлен в очередь'), 'success');
+    showNotification(t('addedToQueue', isEn ? 'Track added to queue' : 'Трек добавлен в очередь'), 'success');
   };
 
   const handleAddToPlaylist = (e: React.MouseEvent) => {
@@ -220,10 +224,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   // Play count string
   const playsCountDisplay =
     personalPlaysCount !== undefined
-      ? formatPersonalPlaysRu(personalPlaysCount)
+      ? formatPersonalPlays(personalPlaysCount, isEn)
       : showChartStats
       ? (chartPeriodPlays !== undefined
-          ? `+${chartPeriodPlays.toLocaleString()} ${showWeeklyPlays ? t('perWeek', 'за неделю') : t('perDay', 'за день')}`
+          ? `+${chartPeriodPlays.toLocaleString()} ${showWeeklyPlays ? t('perWeek', isEn ? 'this week' : 'за неделю') : t('perDay', isEn ? 'today' : 'за день')}`
           : hasResolvedPlays
             ? formatPlays(track.plays)
             : unresolvedLabel)
@@ -257,7 +261,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             </div>
             <button
               className="hidden group-hover:flex items-center justify-center text-white transition hover:scale-110"
-              title={isPlaying ? t('pause', 'Пауза') : t('play', 'Воспроизвести')}
+              title={isPlaying ? t('pause', isEn ? 'Pause' : 'Пауза') : t('play', isEn ? 'Play' : 'Воспроизвести')}
             >
               {isPlaying ? (
                 <Pause size={15} fill="white" className="text-white" />
@@ -275,26 +279,26 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               {showChartStats && (
                 <div className="flex items-center justify-center mt-1">
                   {rankChange === 'UP' && (
-                    <span title="Поднялся в чарте" className="text-emerald-400 flex items-center justify-center" aria-label="Поднялся">
+                    <span title={isEn ? 'Moved up in chart' : 'Поднялся в чарте'} className="text-emerald-400 flex items-center justify-center" aria-label={isEn ? 'Up' : 'Поднялся'}>
                       <svg className="w-2.5 h-2.5 fill-current" viewBox="0 0 10 10">
                         <path d="M5 1.5L8.5 7H1.5L5 1.5Z" />
                       </svg>
                     </span>
                   )}
                   {rankChange === 'DOWN' && (
-                    <span title="Опустился в чарте" className="text-red-500 flex items-center justify-center" aria-label="Опустился">
+                    <span title={isEn ? 'Moved down in chart' : 'Опустился в чарте'} className="text-red-500 flex items-center justify-center" aria-label={isEn ? 'Down' : 'Опустился'}>
                       <svg className="w-2.5 h-2.5 fill-current" viewBox="0 0 10 10">
                         <path d="M5 8.5L1.5 3H8.5L5 8.5Z" />
                       </svg>
                     </span>
                   )}
                   {rankChange === 'SAME' && (
-                    <span title="Не изменил позицию" className="text-zinc-400 flex items-center justify-center" aria-label="Не изменил позицию">
+                    <span title={isEn ? 'Unchanged' : 'Не изменил позицию'} className="text-zinc-400 flex items-center justify-center" aria-label={isEn ? 'Unchanged' : 'Не изменил позицию'}>
                       <span className="inline-block w-2.5 h-[2px] bg-zinc-400/90 rounded-full" />
                     </span>
                   )}
                   {rankChange === 'NEW' && (
-                    <span title="Новый в чарте" className="text-blue-500 flex items-center justify-center" aria-label="Новый в чарте">
+                    <span title={isEn ? 'New entry' : 'Новый в чарте'} className="text-blue-500 flex items-center justify-center" aria-label={isEn ? 'New entry' : 'Новый в чарте'}>
                       <span className="inline-block w-1.5 h-1.5 bg-blue-500 rounded-full shadow-[0_0_4px_rgba(59,130,246,0.8)]" />
                     </span>
                   )}
@@ -304,7 +308,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             <button
               onClick={handlePlayButtonClick}
               className="hidden group-hover:flex items-center justify-center text-white transition hover:scale-110"
-              title={t('play', 'Воспроизвести')}
+              title={t('play', isEn ? 'Play' : 'Воспроизвести')}
             >
               <Play size={15} fill="white" className="text-white ml-0.5" />
             </button>
@@ -347,7 +351,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
             {isRowDisabled && isTrackUnreleased && (
               <span className="text-[10px] uppercase font-bold text-zinc-500 px-1.5 py-0.5 rounded bg-zinc-800/80 border border-zinc-700/50 shrink-0">
-                {t('unreleased', 'Не вышел')}
+                {t('unreleased', isEn ? 'Unreleased' : 'Не вышел')}
               </span>
             )}
           </div>
@@ -355,7 +359,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           {/* Artist Row (Clickable) */}
           <div className="text-xs text-secondary truncate mt-0.5 flex items-center gap-1">
             {isRowDisabled && hideMetadata ? (
-              <span className="text-zinc-600 italic">{t('hiddenTrack', 'Информация скрыта')}</span>
+              <span className="text-zinc-600 italic">{t('hiddenTrack', isEn ? 'Info hidden' : 'Информация скрыта')}</span>
             ) : (
               <>
                 <div className="truncate flex items-center">
@@ -389,7 +393,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 {/* Mobile Plays counter */}
                 <span className={`md:hidden shrink-0 ${personalPlaysCount !== undefined ? 'text-[#D9FF00] font-semibold' : 'text-secondary/60'}`}>
                   • {personalPlaysCount !== undefined
-                    ? `${personalPlaysCount} просл.`
+                    ? (isEn ? `${personalPlaysCount} ${personalPlaysCount === 1 ? 'play' : 'plays'}` : `${personalPlaysCount} просл.`)
                     : showChartStats
                     ? (chartPeriodPlays !== undefined
                         ? `+${chartPeriodPlays.toLocaleString()}`
@@ -411,7 +415,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         {isRowDisabled
           ? '—'
           : personalPlaysCount === undefined && !showChartStats && !hasResolvedPlays && trackPlaysStatus === 'loading'
-            ? <span className="inline-block w-10 h-3.5 rounded bg-white/10 animate-pulse align-middle" aria-label="Загрузка прослушиваний" />
+            ? <span className="inline-block w-10 h-3.5 rounded bg-white/10 animate-pulse align-middle" aria-label={isEn ? 'Loading plays' : 'Загрузка прослушиваний'} />
             : playsCountDisplay}
       </div>
 
@@ -435,7 +439,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                 ? 'text-primary opacity-100'
                 : 'text-secondary hover:text-white opacity-0 group-hover:opacity-100 max-md:opacity-70'
             }`}
-            title={isTrackLiked ? t('removeFromLiked', 'Удалить из избранного') : t('saveToLiked', 'Нравится')}
+            title={isTrackLiked ? t('removeFromLiked', isEn ? 'Remove from liked' : 'Удалить из избранного') : t('saveToLiked', isEn ? 'Like' : 'Нравится')}
           >
             <Heart
               size={18}
@@ -456,7 +460,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               ? 'text-white bg-white/10 opacity-100'
               : 'text-secondary hover:text-white opacity-0 group-hover:opacity-100 max-md:opacity-70'
           }`}
-          title={t('more', 'Ещё')}
+          title={t('more', isEn ? 'More' : 'Ещё')}
         >
           <MoreHorizontal size={18} />
         </button>

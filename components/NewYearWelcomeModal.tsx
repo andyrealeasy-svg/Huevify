@@ -8,6 +8,7 @@ const WELCOME_STORAGE_PREFIX = 'huevify_newyear_2027_welcome_seen_';
 export const NewYearWelcomeModal: React.FC = () => {
   const { currentUser, appSettings, view, updateSettings } = useStore();
   const isNewYearEnabled = appSettings?.newYearThemeEnabled !== false;
+  const isEn = appSettings?.language === 'English';
 
   const [isVisible, setIsVisible] = useState(false);
   const [canClose, setCanClose] = useState(false);
@@ -79,7 +80,7 @@ export const NewYearWelcomeModal: React.FC = () => {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="С Наступающим Новым Годом"
+      aria-label={isEn ? 'Happy New Year 2027' : 'С Наступающим Новым Годом'}
       className={`fixed inset-0 z-[220] flex flex-col items-center justify-center px-6 py-8 bg-black/80 backdrop-blur-[2px] select-none transition-opacity duration-300 ${
         isClosing ? 'opacity-0' : 'opacity-100 animate-fade-in'
       }`}
@@ -360,15 +361,17 @@ export const NewYearWelcomeModal: React.FC = () => {
 
         {/* Exact requested copy */}
         <h2 className="font-sans font-extrabold text-2xl sm:text-3xl tracking-tight text-white leading-tight">
-          С Наступающим Новым Годом!
+          {isEn ? 'Happy New Year 2027!' : 'С Наступающим Новым Годом!'}
         </h2>
 
         <p className="mt-3.5 text-sm sm:text-base text-secondary leading-relaxed max-w-sm">
-          Встречаем Новый Год вместе с нашим новым Новогодним оформлением! Слушайте музыку и заряжайтесь настроением к наступающему 2027 году!
+          {isEn
+            ? 'Welcome the New Year with our festive theme! Listen to music and get into the spirit for 2027!'
+            : 'Встречаем Новый Год вместе с нашим новым Новогодним оформлением! Слушайте музыку и заряжайтесь настроением к наступающему 2027 году!'}
         </p>
 
         <p className="mt-4 text-sm sm:text-base font-bold text-primary">
-          Команда Huevify
+          {isEn ? 'The Huevify Team' : 'Команда Huevify'}
         </p>
 
         {/* Delayed Close button + subtle disable theme link: fade in smoothly after 3 seconds without shifting text */}
@@ -385,7 +388,7 @@ export const NewYearWelcomeModal: React.FC = () => {
                 : 'opacity-0 translate-y-3 pointer-events-none'
             }`}
           >
-            Закрыть
+            {isEn ? 'Close' : 'Закрыть'}
           </button>
 
           <button
@@ -400,7 +403,7 @@ export const NewYearWelcomeModal: React.FC = () => {
                 : 'opacity-0 translate-y-2 pointer-events-none'
             }`}
           >
-            Отключить новогоднюю тему
+            {isEn ? 'Turn off New Year theme' : 'Отключить новогоднюю тему'}
           </button>
         </div>
       </div>

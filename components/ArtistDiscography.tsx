@@ -25,6 +25,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
   } = useStore();
 
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
+  const isEn = appSettings?.language === 'English';
 
   const [activeTab, setActiveTab] = useState<TabType>('all');
 
@@ -120,10 +121,10 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
   };
 
   const tabs: { id: TabType; label: string; count: number }[] = [
-    { id: 'all', label: t('allReleases', 'Все'), count: ownAlbums.length + appearsOnData.length },
-    { id: 'albums', label: t('albums', 'Альбомы'), count: albumReleases.length },
-    { id: 'singles', label: t('singlesAndEPs', 'Синглы и EP'), count: singleReleases.length },
-    { id: 'appears_on', label: t('appearsOn', 'Участие в релизах'), count: appearsOnData.length },
+    { id: 'all', label: isEn ? 'All' : t('allReleases', 'Все'), count: ownAlbums.length + appearsOnData.length },
+    { id: 'albums', label: isEn ? 'Albums' : t('albums', 'Альбомы'), count: albumReleases.length },
+    { id: 'singles', label: isEn ? 'Singles & EPs' : t('singlesAndEPs', 'Синглы и EP'), count: singleReleases.length },
+    { id: 'appears_on', label: isEn ? 'Appears On' : t('appearsOn', 'Участие в релизах'), count: appearsOnData.length },
   ];
 
   const showAlbumsBlock = (activeTab === 'all' || activeTab === 'albums') && albumReleases.length > 0;
@@ -144,7 +145,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                 ? 'max-md:bg-white/[0.16] max-md:backdrop-blur-xl max-md:border max-md:border-white/20 max-md:shadow-[0_4px_12px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] md:bg-black/50 md:hover:bg-black/80'
                 : 'bg-black/50 hover:bg-black/80'
             }`}
-            title={t('returnHome', 'Назад')}
+            title={isEn ? 'Back' : t('returnHome', 'Назад')}
           >
             <ArrowLeft size={20} />
           </button>
@@ -153,7 +154,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
               {artistName}
             </span>
             <h1 className="text-xl md:text-2xl font-bold text-white tracking-tight">
-              {t('discography', 'Дискография')}
+              {isEn ? 'Discography' : t('discography', 'Дискография')}
             </h1>
           </div>
         </div>
@@ -202,7 +203,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
         {!hasAnyContent && (
           <div className="py-20 text-center text-secondary">
             <Music2 size={48} className="mx-auto mb-4 opacity-40" />
-            <p className="text-lg font-medium text-white">{t('noReleases', 'Релизов пока нет')}</p>
+            <p className="text-lg font-medium text-white">{isEn ? 'No releases yet' : t('noReleases', 'Релизов пока нет')}</p>
           </div>
         )}
 
@@ -210,7 +211,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
         {activeTab === 'all' && latestRelease && (
           <div className="mb-8">
             <h2 className="text-xl md:text-2xl font-bold text-white mb-3">
-              {t('latestRelease', 'Последний релиз')}
+              {isEn ? 'Latest release' : t('latestRelease', 'Последний релиз')}
             </h2>
             <div 
               onClick={() => setView({ type: 'ALBUM', id: latestRelease.id })}
@@ -246,12 +247,12 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                     </span>
                     {latestRelease.isUpcoming && (
                       <span className="px-1.5 py-0.5 rounded text-[10px] md:text-[11px] font-normal text-secondary bg-white/5 border border-white/10 shrink-0">
-                        {t('expectedRelease', 'Ожидаемый релиз')}
+                        {isEn ? 'Upcoming release' : t('expectedRelease', 'Ожидаемый релиз')}
                       </span>
                     )}
                   </div>
                   <span className="text-xs text-secondary truncate mt-0.5">
-                    {latestRelease.year} • {latestRelease.type === 'Mixtape' ? 'Микстейп' : latestRelease.type === 'EP' ? 'EP' : latestRelease.type === 'Single' ? t('single', 'Сингл') : t('album', 'Альбом')} • {latestRelease.trackIds.length} {latestRelease.trackIds.length === 1 ? t('trackOne', 'трек') : t('tracksCount', 'треков')}
+                    {latestRelease.year} • {latestRelease.type === 'Mixtape' ? (isEn ? 'Mixtape' : 'Микстейп') : latestRelease.type === 'EP' ? 'EP' : latestRelease.type === 'Single' ? (isEn ? 'Single' : t('single', 'Сингл')) : (isEn ? 'Album' : t('album', 'Альбом'))} • {latestRelease.trackIds.length} {latestRelease.trackIds.length === 1 ? (isEn ? 'track' : t('trackOne', 'трек')) : (isEn ? 'tracks' : t('tracksCount', 'треков'))}
                   </span>
                 </div>
               </div>
@@ -267,7 +268,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
-                <span>{t('albums', 'Альбомы')}</span>
+                <span>{isEn ? 'Albums' : t('albums', 'Альбомы')}</span>
                 <span className="text-sm font-normal text-secondary">({albumReleases.length})</span>
               </h2>
             </div>
@@ -310,12 +311,12 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                           </span>
                           {album.isUpcoming && (
                             <span className="px-1.5 py-0.5 rounded text-[10px] md:text-[11px] font-normal text-secondary bg-white/5 border border-white/10 shrink-0">
-                              {t('expectedRelease', 'Ожидаемый релиз')}
+                              {isEn ? 'Upcoming release' : t('expectedRelease', 'Ожидаемый релиз')}
                             </span>
                           )}
                         </div>
                         <span className="text-xs text-secondary truncate mt-0.5">
-                          {album.year} • {album.type === 'Mixtape' ? 'Микстейп' : album.type === 'EP' ? 'EP' : album.type === 'Single' ? t('single', 'Сингл') : t('album', 'Альбом')} • {album.trackIds.length} {album.trackIds.length === 1 ? t('trackOne', 'трек') : t('tracksCount', 'треков')}
+                          {album.year} • {album.type === 'Mixtape' ? (isEn ? 'Mixtape' : 'Микстейп') : album.type === 'EP' ? 'EP' : album.type === 'Single' ? (isEn ? 'Single' : t('single', 'Сингл')) : (isEn ? 'Album' : t('album', 'Альбом'))} • {album.trackIds.length} {album.trackIds.length === 1 ? (isEn ? 'track' : t('trackOne', 'трек')) : (isEn ? 'tracks' : t('tracksCount', 'треков'))}
                         </span>
                       </div>
                     </div>
@@ -327,7 +328,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
               })}
               {paginatedAlbums.hasMore && (
                 <div ref={paginatedAlbums.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                  Загрузка альбомов...
+                  {isEn ? 'Loading albums...' : 'Загрузка альбомов...'}
                 </div>
               )}
             </div>
@@ -339,14 +340,14 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
-                <span>{t('singlesAndEPs', 'Синглы и мини-альбомы')}</span>
+                <span>{isEn ? 'Singles & EPs' : t('singlesAndEPs', 'Синглы и мини-альбомы')}</span>
                 <span className="text-sm font-normal text-secondary">({singleReleases.length})</span>
               </h2>
             </div>
 
             <div className="flex flex-col gap-2">
               {paginatedSingles.visibleItems.map(single => {
-                const releaseType = single.type === 'EP' ? 'EP' : t('single', 'Сингл');
+                const releaseType = single.type === 'EP' ? 'EP' : (isEn ? 'Single' : t('single', 'Сингл'));
                 return (
                   <div 
                     key={single.id}
@@ -383,12 +384,12 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                           </span>
                           {single.isUpcoming && (
                             <span className="px-1.5 py-0.5 rounded text-[10px] md:text-[11px] font-normal text-secondary bg-white/5 border border-white/10 shrink-0">
-                              {t('expectedRelease', 'Ожидаемый релиз')}
+                              {isEn ? 'Upcoming release' : t('expectedRelease', 'Ожидаемый релиз')}
                             </span>
                           )}
                         </div>
                         <span className="text-xs text-secondary truncate mt-0.5">
-                          {single.year} • {releaseType} • {single.trackIds.length} {single.trackIds.length === 1 ? t('trackOne', 'трек') : t('tracksCount', 'треков')}
+                          {single.year} • {releaseType} • {single.trackIds.length} {single.trackIds.length === 1 ? (isEn ? 'track' : t('trackOne', 'трек')) : (isEn ? 'tracks' : t('tracksCount', 'треков'))}
                         </span>
                       </div>
                     </div>
@@ -400,7 +401,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
               })}
               {paginatedSingles.hasMore && (
                 <div ref={paginatedSingles.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                  Загрузка синглов...
+                  {isEn ? 'Loading singles...' : 'Загрузка синглов...'}
                 </div>
               )}
             </div>
@@ -412,14 +413,14 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
           <div className="mb-8">
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-xl md:text-2xl font-bold text-white flex items-center gap-2">
-                <span>{t('appearsOn', 'Участие в релизах')}</span>
+                <span>{isEn ? 'Appears On' : t('appearsOn', 'Участие в релизах')}</span>
                 <span className="text-sm font-normal text-secondary">({appearsOnData.length})</span>
               </h2>
             </div>
 
             <div className="flex flex-col gap-2">
               {paginatedAppearsOn.visibleItems.map(({ album }) => {
-                const releaseType = album.type === 'Mixtape' ? 'Микстейп' : album.type === 'EP' ? 'EP' : album.type === 'Single' ? t('single', 'Сингл') : t('album', 'Альбом');
+                const releaseType = album.type === 'Mixtape' ? (isEn ? 'Mixtape' : 'Микстейп') : album.type === 'EP' ? 'EP' : album.type === 'Single' ? (isEn ? 'Single' : t('single', 'Сингл')) : (isEn ? 'Album' : t('album', 'Альбом'));
                 return (
                   <div 
                     key={album.id}
@@ -456,7 +457,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
                           </span>
                           {album.isUpcoming && (
                             <span className="px-1.5 py-0.5 rounded text-[10px] md:text-[11px] font-normal text-secondary bg-white/5 border border-white/10 shrink-0">
-                              {t('expectedRelease', 'Ожидаемый релиз')}
+                              {isEn ? 'Upcoming release' : t('expectedRelease', 'Ожидаемый релиз')}
                             </span>
                           )}
                         </div>
@@ -473,7 +474,7 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
               })}
               {paginatedAppearsOn.hasMore && (
                 <div ref={paginatedAppearsOn.sentinelRef} className="py-3 text-center text-xs text-secondary">
-                  Загрузка релизов...
+                  {isEn ? 'Loading releases...' : 'Загрузка релизов...'}
                 </div>
               )}
             </div>
@@ -483,17 +484,17 @@ export const ArtistDiscography: React.FC<ArtistDiscographyProps> = ({ artistName
         {/* Если выбран конкретный пустой таб */}
         {activeTab === 'albums' && albumReleases.length === 0 && (
           <div className="py-16 text-center text-secondary">
-            <p className="text-base text-white">{t('noReleases', 'Альбомов пока нет')}</p>
+            <p className="text-base text-white">{isEn ? 'No albums yet' : t('noReleases', 'Альбомов пока нет')}</p>
           </div>
         )}
         {activeTab === 'singles' && singleReleases.length === 0 && (
           <div className="py-16 text-center text-secondary">
-            <p className="text-base text-white">{t('noReleases', 'Синглов пока нет')}</p>
+            <p className="text-base text-white">{isEn ? 'No singles yet' : t('noReleases', 'Синглов пока нет')}</p>
           </div>
         )}
         {activeTab === 'appears_on' && appearsOnData.length === 0 && (
           <div className="py-16 text-center text-secondary">
-            <p className="text-base text-white">{t('noAppearsOn', 'Участий в релизах пока нет')}</p>
+            <p className="text-base text-white">{isEn ? 'No appearances yet' : t('noAppearsOn', 'Участий в релизах пока нет')}</p>
           </div>
         )}
       </div>

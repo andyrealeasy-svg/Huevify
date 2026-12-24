@@ -9,6 +9,7 @@ export const CreatePlaylistModal = () => {
     isCreatePlaylistOpen, setCreatePlaylistOpen, createPlaylist, editPlaylist,
     playlistIdToEdit, playlists, t, appSettings 
   } = useStore();
+  const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   
   const [name, setName] = useState("");
@@ -172,7 +173,7 @@ export const CreatePlaylistModal = () => {
               {isUploading ? (
                 <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2">
                   <Loader2 size={32} className="text-primary animate-spin" />
-                  <span className="text-xs text-white font-medium">{t('uploading') || 'Загрузка...'}</span>
+                  <span className="text-xs text-white font-medium">{t('uploading', isEn ? 'Uploading...' : 'Загрузка...')}</span>
                 </div>
               ) : (
                 /* Hover overlay */
@@ -189,7 +190,7 @@ export const CreatePlaylistModal = () => {
                 className="flex items-center gap-1.5 text-xs text-red-400 hover:text-red-300 font-medium transition py-1 px-2 rounded hover:bg-white/5"
               >
                 <Trash2 size={13} />
-                <span>{t('deletePhoto') || 'Удалить фото'}</span>
+                <span>{t('deletePhoto', isEn ? 'Remove photo' : 'Удалить фото')}</span>
               </button>
             )}
 
@@ -257,7 +258,7 @@ export const CreatePlaylistModal = () => {
               }`}
             >
               {isUploading && <Loader2 size={16} className="animate-spin" />}
-              <span>{isUploading ? (t('uploading') || 'Загрузка...') : t('save')}</span>
+              <span>{isUploading ? t('uploading', isEn ? 'Uploading...' : 'Загрузка...') : t('save')}</span>
             </button>
           </div>
         </div>
