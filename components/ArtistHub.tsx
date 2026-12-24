@@ -2399,10 +2399,40 @@ export const ArtistHub = () => {
                       newUrl
                   );
 
-                  // Update active player/library tracks immediately in UI state
+                  // Update active player/library tracks immediately in UI state and local release cache
                   setTracks(prev =>
                       prev.map(t => (t.url === item.url ? { ...t, url: newUrl } : t))
                   );
+                  try {
+                      const cachedReleases = StorageService.load<ReleaseRequest[]>('huevify_release_requests', []);
+                      if (Array.isArray(cachedReleases) && cachedReleases.length > 0) {
+                          let cacheTouched = false;
+                          const patchedReleases = cachedReleases.map(rel => {
+                              if (!Array.isArray(rel?.tracks)) return rel;
+                              let relTouched = false;
+                              const nextTracks = rel.tracks.map(t => {
+                                  const tAny = t as any;
+                                  if (t?.fileUrl === item.url || tAny?.url === item.url) {
+                                      relTouched = true;
+                                      return {
+                                          ...t,
+                                          ...(t.fileUrl === item.url ? { fileUrl: newUrl } : {}),
+                                          ...(tAny.url === item.url ? { url: newUrl } : {}),
+                                      };
+                                  }
+                                  return t;
+                              });
+                              if (relTouched) {
+                                  cacheTouched = true;
+                                  return { ...rel, tracks: nextTracks };
+                              }
+                              return rel;
+                          });
+                          if (cacheTouched) {
+                              StorageService.save('huevify_release_requests', patchedReleases);
+                          }
+                      }
+                  } catch {}
 
                   compressedCount++;
                   const changedRecord = {

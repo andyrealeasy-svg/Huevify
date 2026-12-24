@@ -1935,13 +1935,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               validRequests = validRequests.map(req => normalizedRequestsById.get(req.id) || req);
               setReleaseRequests(normalizedRequests);
               StorageService.save('huevify_release_requests', normalizedRequests);
-              if (isSupabaseConfigured()) {
-                  normalizedRequests.forEach(req => {
-                      if (requestsWithAssignedTrackIds.has(req.id)) {
-                          SupabaseService.saveRelease(req).catch(e => console.warn('Supabase track identity migration error:', e));
-                      }
-                  });
-              }
+              // IMPORTANT: Never auto-upsert full release rows from client-side ID normalization.
+              // Doing so from a stale browser cache silently reverts newer audio URLs / metadata
+              // in Supabase and can resurrect deleted releases.
           }
 
           validRequests.forEach(r => {
