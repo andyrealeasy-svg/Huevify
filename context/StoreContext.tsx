@@ -8,6 +8,7 @@ import { extractReleaseDateParts, getReleaseTimestamp, getCurrentQuarterHourSlot
 import { computeWrapped2026Summary, isWrapped2026SummaryFinalized, WRAPPED_DATA_VERSION, WRAPPED_PERIOD_END_ISO, WRAPPED_PERIOD_START_ISO, WrappedPlayLogEvent } from '../utils/wrapped2026.ts';
 import { DEFAULT_EDITORIAL_PLAYLISTS, normalizeEditorialPlaylists, checkReleaseBlockedInPlaylist, getTrackReleaseKeys } from '../utils/editorialPlaylists.ts';
 import { LibraryLoadingScreen } from '../components/Skeleton.tsx';
+import { extractColorFromImage, getCachedColor } from '../utils/colorExtractor.ts';
 
 export interface RecentContextItem {
   type: 'ALBUM' | 'PLAYLIST';
@@ -1106,8 +1107,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     crossfadeEnabled: false,
     albumCoverIndexes: {},
     liquidGlassNav: true,
-    newYearThemeEnabled: true
+    newYearThemeEnabled: true,
+    accentFromCover: false
   });
+  const [dynamicAccentColor, setDynamicAccentColor] = useState<string | null>(null);
 
   const t = (key: string, defaultText?: string): string => {
       const lang = appSettings.language;
@@ -3388,7 +3391,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                       crossfadeEnabled: userSettings.crossfadeEnabled ?? (userSettings.crossfade > 0),
                       albumCoverIndexes: userSettings.albumCoverIndexes || {},
                       liquidGlassNav: userSettings.liquidGlassNav !== undefined ? userSettings.liquidGlassNav : true,
-                      newYearThemeEnabled: userSettings.newYearThemeEnabled !== undefined ? userSettings.newYearThemeEnabled : true
+                      newYearThemeEnabled: userSettings.newYearThemeEnabled !== undefined ? userSettings.newYearThemeEnabled : true,
+                      accentFromCover: userSettings.accentFromCover === true
                   });
               } else {
                   // Default settings
@@ -3401,7 +3405,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     crossfadeEnabled: false,
                     albumCoverIndexes: {},
                     liquidGlassNav: true,
-                    newYearThemeEnabled: true
+                    newYearThemeEnabled: true,
+                    accentFromCover: false
                   });
               }
 
@@ -5547,9 +5552,87 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
   };
 
+  // --- Dynamic Accent Color from Playing Track Cover ---
+  useEffect(() => {
+    if (!appSettings.accentFromCover || !currentTrack) {
+      setDynamicAccentColor(null);
+      return;
+    }
+
+    const coverUrl = getTrackCover(currentTrack);
+    if (!coverUrl) {
+      setDynamicAccentColor(null);
+      return;
+    }
+
+    const normalizeAccentRgb = (rgb: [number, number, number]): string => {
+      const [r, g, b] = rgb;
+      const rN = r / 255;
+      const gN = g / 255;
+      const bN = b / 255;
+      const max = Math.max(rN, gN, bN);
+      const min = Math.min(rN, gN, bN);
+      const d = max - min;
+      let h = 0;
+      const l = (max + min) / 2;
+      const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+
+      if (d !== 0) {
+        if (max === rN) h = ((gN - bN) / d) % 6;
+        else if (max === gN) h = (bN - rN) / d + 2;
+        else h = (rN - gN) / d + 4;
+        h *= 60;
+        if (h < 0) h += 360;
+      }
+
+      // Keep hue faithful while lifting very dark covers so accents remain legible on dark UI
+      const targetL = l < 0.52 ? 0.58 : l > 0.85 ? 0.82 : l;
+      const targetS = s < 0.12 ? s : Math.min(0.88, Math.max(s, 0.55));
+
+      const c = (1 - Math.abs(2 * targetL - 1)) * targetS;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = targetL - c / 2;
+      let rOut = 0;
+      let gOut = 0;
+      let bOut = 0;
+      if (h < 60) { rOut = c; gOut = x; }
+      else if (h < 120) { rOut = x; gOut = c; }
+      else if (h < 180) { gOut = c; bOut = x; }
+      else if (h < 240) { gOut = x; bOut = c; }
+      else if (h < 300) { rOut = x; bOut = c; }
+      else { rOut = c; bOut = x; }
+
+      const toHex = (v: number) => Math.max(0, Math.min(255, Math.round((v + m) * 255))).toString(16).padStart(2, '0');
+      return `#${toHex(rOut)}${toHex(gOut)}${toHex(bOut)}`;
+    };
+
+    const cached = getCachedColor(coverUrl);
+    if (cached) {
+      setDynamicAccentColor(normalizeAccentRgb(cached.rgb));
+      return;
+    }
+
+    let cancelled = false;
+    extractColorFromImage(coverUrl, `${currentTrack.artist}-${currentTrack.title}`)
+      .then((palette) => {
+        if (!cancelled) {
+          setDynamicAccentColor(normalizeAccentRgb(palette.rgb));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDynamicAccentColor(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appSettings.accentFromCover, currentTrack?.id, currentTrack?.cover, albums]);
+
   // --- Settings Injection Effect ---
   useEffect(() => {
-    const color = appSettings.accentColor || '#1ed760';
+    const color = (appSettings.accentFromCover && dynamicAccentColor)
+      ? dynamicAccentColor
+      : (appSettings.accentColor || '#1ed760');
     const styleId = 'huevify-theme-override';
     let styleTag = document.getElementById(styleId);
     if (!styleTag) {
@@ -5603,7 +5686,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         .shadow-primary-glow-lg { box-shadow: 0 12px 32px ${glowStrong}, inset 0 1px 0 rgba(255,255,255,0.6) !important; }
         .group:hover .group-hover\\:shadow-primary-glow { box-shadow: 0 8px 24px ${glowMedium}, inset 0 1px 0 rgba(255,255,255,0.5) !important; }
     `;
-  }, [appSettings.accentColor]);
+  }, [appSettings.accentColor, appSettings.accentFromCover, dynamicAccentColor]);
 
   // --- Playlist Loading & Account Isolation ---
   useEffect(() => {

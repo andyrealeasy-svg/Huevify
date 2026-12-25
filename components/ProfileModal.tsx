@@ -357,14 +357,14 @@ export const ProfileModal = () => {
                 </div>
                 <div className="grid grid-cols-8 gap-2">
                     {COLORS.map(color => {
-                        const isSelected = appSettings.accentColor?.toLowerCase() === color.toLowerCase();
+                        const isSelected = !appSettings.accentFromCover && appSettings.accentColor?.toLowerCase() === color.toLowerCase();
                         const isWhite = color.toLowerCase() === '#ffffff';
                         return (
                             <button
                                 key={color}
                                 type="button"
                                 aria-label={color}
-                                onClick={() => updateSettings({ accentColor: color })}
+                                onClick={() => updateSettings({ accentColor: color, accentFromCover: false })}
                                 className={`w-8 h-8 rounded-full border transition hover:scale-110 ${
                                     isSelected
                                         ? 'border-transparent ring-2 ring-white ring-offset-2 ring-offset-[#121212] scale-110'
@@ -377,6 +377,29 @@ export const ProfileModal = () => {
                         );
                     })}
                 </div>
+                <button
+                    type="button"
+                    aria-pressed={!!appSettings.accentFromCover}
+                    onClick={() => updateSettings({ accentFromCover: !appSettings.accentFromCover })}
+                    className={`mt-2 w-full h-8 px-2.5 rounded-full border transition-all flex items-center justify-center gap-1.5 text-[11px] font-semibold relative overflow-hidden ${
+                        appSettings.accentFromCover
+                            ? 'border-transparent ring-2 ring-white ring-offset-2 ring-offset-[#121212] text-white'
+                            : 'border-white/15 bg-white/[0.06] text-white/80 hover:bg-white/[0.1] hover:text-white hover:border-white/25'
+                    }`}
+                    style={
+                        appSettings.accentFromCover
+                            ? {
+                                background: 'linear-gradient(90deg, color-mix(in srgb, var(--color-primary) 78%, #000) 0%, color-mix(in srgb, var(--color-primary) 55%, #000) 100%)',
+                                textShadow: '0 1px 2px rgba(0, 0, 0, 0.55)',
+                              }
+                            : undefined
+                    }
+                >
+                    <Sparkles size={13} className="shrink-0" />
+                    <span className="truncate whitespace-nowrap">
+                        {isEn ? 'Match playing track cover' : 'Подстраивать под обложку играющего трека'}
+                    </span>
+                </button>
             </div>
 
             {/* Language */}

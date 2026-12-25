@@ -111,6 +111,7 @@ export interface AppSettings {
   albumCoverIndexes: Record<string, number>; // Stores user preference for album covers
   liquidGlassNav?: boolean; // iOS Liquid Glass bottom navigation style
   newYearThemeEnabled?: boolean; // New Year 2027 visual theme & decorations
+  accentFromCover?: boolean; // Dynamically match accent color to currently playing track cover
 }
 
 export type ViewState = 
