@@ -104,7 +104,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     showNotification,
     t,
     appSettings,
-    trackPlaysStatus
+    trackPlaysStatus,
+    isTrackBlocked
   } = useStore();
 
   const isEn = appSettings?.language === 'English';
@@ -117,6 +118,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const isTrackLiked = isLiked(track.id);
   const isTrackUnreleased = Boolean(track.isUnreleased);
   const isRowDisabled = Boolean(disabled || (isTrackUnreleased && !track.url));
+  const isRowBlocked = !isRowDisabled && isTrackBlocked(track);
 
   // Cover image (prefer lightweight thumbnail in rows, with automatic fallback)
   const coverUrl = customCover || getTrackCover(track, contextAlbumId);
@@ -138,6 +140,10 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   const handleRowClick = () => {
     if (isRowDisabled) {
       showNotification(t('trackAvailableOnRelease', isEn ? 'This track will be available after release' : 'Этот трек станет доступен после релиза'), 'info');
+      return;
+    }
+    if (isRowBlocked) {
+      showNotification(isEn ? 'This track or artist is blocked' : 'Этот трек или артист заблокирован', 'info');
       return;
     }
     if (isCurrent) {
@@ -243,16 +249,22 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       className={`relative grid grid-cols-[24px_minmax(0,1fr)_auto_auto] md:grid-cols-[28px_minmax(0,4fr)_minmax(0,2fr)_minmax(0,1fr)_auto] items-center gap-3 md:gap-4 px-2.5 md:px-4 py-2.5 rounded-lg transition-colors group select-none ${
         isRowDisabled
           ? 'opacity-60 cursor-not-allowed select-none'
-          : isLiquidGlass
-            ? 'cursor-pointer max-md:rounded-xl max-md:hover:bg-white/[0.06] max-md:active:bg-white/[0.1] md:rounded-lg md:hover:bg-surface-highlight'
-            : 'cursor-pointer rounded-lg hover:bg-surface-highlight'
-      } ${isCurrent ? (isLiquidGlass ? 'bg-white/[0.04]' : 'bg-surface-highlight/40') : ''} ${className}`}
+          : isRowBlocked
+            ? 'opacity-40 cursor-not-allowed select-none'
+            : isLiquidGlass
+              ? 'cursor-pointer max-md:rounded-xl max-md:hover:bg-white/[0.06] max-md:active:bg-white/[0.1] md:rounded-lg md:hover:bg-surface-highlight'
+              : 'cursor-pointer rounded-lg hover:bg-surface-highlight'
+      } ${isCurrent && !isRowBlocked ? (isLiquidGlass ? 'bg-white/[0.04]' : 'bg-surface-highlight/40') : ''} ${className}`}
     >
       {/* 1. Track Number / Play Icon / Visualizer & Daily Chart Indicators */}
       <div className="flex flex-col items-center justify-center w-6 md:w-7 shrink-0">
         {isRowDisabled ? (
           <span className="text-zinc-600 text-sm font-mono">
             {index !== undefined ? index + 1 : '—'}
+          </span>
+        ) : isRowBlocked ? (
+          <span className="text-secondary text-sm font-mono font-medium">
+            {index !== undefined ? index + 1 : ''}
           </span>
         ) : isCurrent ? (
           <div className="relative flex items-center justify-center" onClick={handlePlayButtonClick}>
@@ -339,7 +351,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               className={`truncate text-sm md:text-base font-semibold leading-tight ${
                 isRowDisabled
                   ? 'text-zinc-500'
-                  : isCurrent
+                  : isCurrent && !isRowBlocked
                     ? 'text-primary font-bold'
                     : 'text-white group-hover:text-white'
               }`}

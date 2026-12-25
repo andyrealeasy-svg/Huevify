@@ -530,6 +530,10 @@ export interface ReleaseRequest {
   announcementTime?: string;
   linkedAnnouncementId?: string;
   linkedReleaseId?: string;
+
+  // Deluxe Edition fields
+  isDeluxe?: boolean;
+  deluxeBaseAlbumId?: string;
 }
 
 export interface ReleaseDraft {
@@ -557,6 +561,10 @@ export interface ReleaseDraft {
   announcementTime?: string;
   linkedAnnouncementId?: string;
   linkedReleaseId?: string;
+
+  // Deluxe Edition fields
+  isDeluxe?: boolean;
+  deluxeBaseAlbumId?: string;
 }
 
 export interface ProfileEditRequest {

@@ -1,6 +1,7 @@
-import React, { Component, ReactNode } from 'react';
+import React, { Component, ReactNode, useState } from 'react';
 import { StoreProvider, useStore } from './context/StoreContext.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
+import { NowPlayingSidebar } from './components/NowPlayingSidebar.tsx';
 import { Player } from './components/Player.tsx';
 import { MobileNav } from './components/MobileNav.tsx';
 import { FullScreenPlayer } from './components/FullScreenPlayer.tsx';
@@ -157,6 +158,22 @@ const MainView = () => {
 const AppContent = () => {
     const { currentUser, view, appSettings } = useStore();
     const isNewYearEnabled = appSettings?.newYearThemeEnabled !== false;
+    const [isNowPlayingOpen, setIsNowPlayingOpen] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('huevify_now_playing_open') !== 'false';
+        } catch {
+            return true;
+        }
+    });
+
+    const setNowPlayingOpenPersisted = (next: boolean) => {
+        setIsNowPlayingOpen(next);
+        try {
+            localStorage.setItem('huevify_now_playing_open', String(next));
+        } catch {
+            // ignore storage errors
+        }
+    };
 
     if (!currentUser) {
         return <Auth />;
@@ -167,7 +184,7 @@ const AppContent = () => {
           {/* Gentle falling snow across Huevify background */}
           {isNewYearEnabled && <SnowfallOverlay />}
 
-          {/* Main workspace: Sidebar + Main Content */}
+          {/* Main workspace: Sidebar + Main Content + Now Playing Sidebar */}
           <div className="flex-1 flex min-h-0 w-full overflow-hidden relative">
             <Sidebar />
             <main className="flex-1 min-w-0 flex flex-col h-full overflow-hidden relative">
@@ -175,10 +192,17 @@ const AppContent = () => {
                <MainView />
                <MobileNav />
             </main>
+            <NowPlayingSidebar
+              isOpen={isNowPlayingOpen}
+              onClose={() => setNowPlayingOpenPersisted(false)}
+            />
           </div>
           
           {/* Player bar */}
-          <Player />
+          <Player
+            isNowPlayingOpen={isNowPlayingOpen}
+            onToggleNowPlaying={() => setNowPlayingOpenPersisted(!isNowPlayingOpen)}
+          />
 
           {/* Modals and Overlays moved outside of main to ensure correct stacking context */}
           {view.type === 'WRAPPED_2026' && <Wrapped2026Experience />}

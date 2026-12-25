@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../context/StoreContext.tsx';
-import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, Share2, TrendingUp, Disc3, Sparkles, Music2, BarChart2 } from '../components/Icons.tsx';
+import { Play, Heart, ListMusic, Trash2, ArrowLeft, PlusSquare, Plus, Edit, Mic2, User, Check, ChevronLeft, ChevronRight, X, CheckCircle, Clock, MoreHorizontal, MoreVertical, Share2, TrendingUp, Disc3, Sparkles, Music2, BarChart2, Ban } from '../components/Icons.tsx';
 import { ArtistDiscography } from '../components/ArtistDiscography.tsx';
+import { ArtistMenuModal } from '../components/ArtistMenuModal.tsx';
 import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
 import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
 import { ReleaseCountdown } from '../components/ReleaseCountdown.tsx';
@@ -48,7 +49,7 @@ interface ArtistViewProps {
 const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const { 
     tracks, albums, playTrack, goBack, setView, 
-    getArtistStats, toggleFollowArtist, isArtistFollowed,
+    getArtistStats, toggleFollowArtist, isArtistFollowed, isArtistBlocked, isTrackBlocked,
     getAlbumCover, artistAccounts, getTrackCover, getArtistAvatar,
     t, appSettings, openShareModal,
     popularMode, setPopularMode, dailyChart, weeklyChart, editorialPlaylists
@@ -57,6 +58,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
 
   const [isAboutArtistModalOpen, setIsAboutArtistModalOpen] = useState(false);
+  const [isArtistMenuOpen, setIsArtistMenuOpen] = useState(false);
 
   // Artist's tracks (as main artist or additional artist)
   const artistTracks = useMemo(() => {
@@ -330,6 +332,7 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
   const hasArtistInfoFacts = isVerified || availableReleasesCount > 0 || dailyTop25TracksCount > 0 || weeklyTop25TracksCount > 0 || featuredEditorialPlaylists.length > 0 || isRegistered;
 
   const isFollowing = isArtistFollowed(artistName);
+  const isBlocked = isArtistBlocked(artistName);
 
   return (
     <div className="h-full overflow-y-auto pb-32 relative w-full page-enter">
@@ -348,6 +351,21 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                   }`}
                 >
                   <ArrowLeft size={20}/>
+                </button>
+            </div>
+            <div className="absolute top-4 right-4 z-20">
+                <button
+                  type="button"
+                  onClick={() => setIsArtistMenuOpen(true)}
+                  aria-label={isEn ? 'Artist options' : 'Меню артиста'}
+                  title={isEn ? 'More' : 'Ещё'}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center text-white transition active:scale-90 hover:bg-black/70 ${
+                    isLiquidGlass
+                      ? 'max-md:bg-white/[0.16] max-md:backdrop-blur-xl max-md:border max-md:border-white/20 max-md:shadow-[0_4px_12px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.35)] md:w-8 md:h-8 md:bg-black/50'
+                      : 'w-8 h-8 bg-black/50'
+                  }`}
+                >
+                  <MoreVertical size={18} />
                 </button>
             </div>
             <div className="relative z-10 w-full">
@@ -376,6 +394,17 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                         </div>
                     </div>
                 ) : null}
+
+                {isBlocked && (
+                    <div className="mb-2">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/15 backdrop-blur-md border border-red-500/30 text-red-400 shadow-sm">
+                            <Ban size={12} />
+                            <span className="text-[10px] sm:text-[11px] font-semibold tracking-wide">
+                                {isEn ? 'Blocked' : 'Заблокирован'}
+                            </span>
+                        </div>
+                    </div>
+                )}
 
                 <p className="text-zinc-300 font-medium text-sm sm:text-base md:text-lg drop-shadow-md">{monthlyPlaysDisplay} {t('monthlyPlays')}</p>
             </div>
@@ -423,8 +452,17 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
 
                 {/* Big Play Button: right on mobile, left on desktop */}
                 <button 
-                    onClick={() => topTracks.length && playTrack(topTracks[0], topTracks)} 
+                    onClick={() => {
+                      const playable = topTracks.filter(t => !isTrackBlocked(t));
+                      if (playable.length > 0) {
+                        playTrack(playable[0], topTracks);
+                      } else if (topTracks.length > 0) {
+                        playTrack(topTracks[0], topTracks);
+                      }
+                    }} 
                     className={`w-14 h-14 bg-primary rounded-full flex items-center justify-center transition shadow-primary-glow md:order-first ${
+                      isBlocked ? 'opacity-50' : ''
+                    } ${
                       isLiquidGlass
                         ? 'max-md:bg-primary/95 max-md:active:scale-95 md:hover:scale-105'
                         : 'hover:scale-105 active:scale-95'
@@ -686,6 +724,15 @@ const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                 </div>
             </div>
         </div>
+
+        <ArtistMenuModal
+          artistName={artistName}
+          artistPhoto={artistPhoto}
+          isVerified={isVerified}
+          isRegistered={isRegistered}
+          isOpen={isArtistMenuOpen}
+          onClose={() => setIsArtistMenuOpen(false)}
+        />
 
         {/* About Artist Modal / Window rendered at document root via createPortal to prevent scroll trapping */}
         {isAboutArtistModalOpen && typeof document !== 'undefined' && createPortal(
@@ -974,7 +1021,7 @@ export const Library = () => {
     view, playlists, editorialPlaylists, tracks, albums, isLiked, toggleLike, playTrack, 
     removeFromPlaylist, goBack, setCreatePlaylistOpen, setPlaylistIdToEdit, setView, 
     toggleAlbumLike, isAlbumLiked, deletePlaylist, openAddToPlaylist, recentlyPlayed, dailyMix,
-    goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed,
+    goToArtist, getArtistStats, followedArtists, toggleFollowArtist, isArtistFollowed, isTrackBlocked,
     currentUser, togglePlaylistSave, getAlbumCover, changeAlbumCover, dailyChart, weeklyChart, artistAccounts, getTrackCover, getArtistAvatar,
     currentTrack, isPlaying, t, appSettings, showNotification, completeAnnouncementTransition, openShareModal,
     wrapped2026Summary, loadOrComputeWrapped2026, trackPlaysStatus
@@ -1928,7 +1975,7 @@ export const Library = () => {
         ) : (
           <div className="px-6 md:px-8 py-4 md:py-6 flex items-center gap-4 md:gap-6 animate-appear bg-transparent relative z-10">
             {(() => {
-              const playableTracks = items.filter(t => !t.isUnreleased && Boolean(t.url));
+              const playableTracks = items.filter(t => !t.isUnreleased && Boolean(t.url) && !isTrackBlocked(t));
 
               return (
                 <button 

@@ -605,6 +605,10 @@ interface StoreContextType {
   recentlyPlayed: Track[];
   recentContexts: RecentContextItem[];
   followedArtists: string[];
+  blockedArtists: string[];
+  blockedTrackIds: string[];
+  userListeningHistory: Array<{ trackId: string; timestamp: number }>;
+  dailyDateKey: string;
   currentTrack: Track | null;
   setCurrentTrack: React.Dispatch<React.SetStateAction<Track | null>>;
   setTracks: React.Dispatch<React.SetStateAction<Track[]>>;
@@ -800,6 +804,11 @@ interface StoreContextType {
   getArtistStats: (artistName: string) => ArtistStats;
   toggleFollowArtist: (artistName: string) => void;
   isArtistFollowed: (artistName: string) => boolean;
+  toggleBlockArtist: (artistName: string) => void;
+  isArtistBlocked: (artistName: string) => boolean;
+  toggleBlockTrack: (trackId: string) => void;
+  isTrackBlocked: (track: Track) => boolean;
+  isTrackIdBlocked: (trackId: string) => boolean;
   goBack: () => void;
   playTrack: (track: Track, newQueue?: Track[], contextAlbumId?: string, contextPlaylistId?: string) => void;
   playNext: (track: Track) => void;
@@ -1176,6 +1185,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [followedArtists, setFollowedArtists] = useState<string[]>(() => {
     const user = StorageService.load<User | null>('huevify_current_user', null);
     return user ? StorageService.load<string[]>(`huevify_followed_artists_${user.id}`, []) : [];
+  });
+  const [blockedArtists, setBlockedArtists] = useState<string[]>(() => {
+    const user = StorageService.load<User | null>('huevify_current_user', null);
+    return user ? StorageService.load<string[]>(`huevify_blocked_artists_${user.id}`, []) : [];
+  });
+  const [blockedTrackIds, setBlockedTrackIds] = useState<string[]>(() => {
+    const user = StorageService.load<User | null>('huevify_current_user', null);
+    return user ? StorageService.load<string[]>(`huevify_blocked_tracks_${user.id}`, []) : [];
   });
   
   const [dailyChart, setDailyChart] = useState<DailyChartTrack[]>(() => {
@@ -3403,6 +3420,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               const storedFollowedArtists = StorageService.load<string[]>(`huevify_followed_artists_${currentUser.id}`, []).filter(name => !isTestArtist({ artistName: name }));
               setFollowedArtists(storedFollowedArtists);
 
+              const storedBlockedArtists = StorageService.load<string[]>(`huevify_blocked_artists_${currentUser.id}`, []);
+              setBlockedArtists(Array.isArray(storedBlockedArtists) ? storedBlockedArtists : []);
+
+              const storedBlockedTracks = StorageService.load<string[]>(`huevify_blocked_tracks_${currentUser.id}`, []);
+              setBlockedTrackIds(Array.isArray(storedBlockedTracks) ? storedBlockedTracks : []);
+
           } catch(e) {
               console.error("Failed to load user specific data", e);
           }
@@ -3413,6 +3436,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setRecentContexts([]);
           setLikedAlbumIds([]);
           setFollowedArtists([]);
+          setBlockedArtists([]);
+          setBlockedTrackIds([]);
       }
   }, [currentUser, tracks]);
 
@@ -3523,6 +3548,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
           StorageService.save('huevify_playlists', updated);
           return updated;
+        });
+      }
+      if (Array.isArray(prefs.blockedArtists)) {
+        const remoteBlocked = prefs.blockedArtists
+          .filter((a: any): a is string => typeof a === 'string' && a.trim().length > 0);
+        setBlockedArtists(prev => {
+          const seen = new Set(prev.map(x => x.trim().toLowerCase()));
+          const merged = [...prev];
+          remoteBlocked.forEach((name: string) => {
+            const key = name.trim().toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              merged.push(name);
+            }
+          });
+          StorageService.save(`huevify_blocked_artists_${userId}`, merged);
+          return merged;
+        });
+      }
+      if (Array.isArray(prefs.blockedTracks)) {
+        const remoteBlockedTracks = prefs.blockedTracks
+          .filter((id: any): id is string => typeof id === 'string' && id.trim().length > 0);
+        setBlockedTrackIds(prev => {
+          const merged = Array.from(new Set([...prev, ...remoteBlockedTracks]));
+          StorageService.save(`huevify_blocked_tracks_${userId}`, merged);
+          return merged;
         });
       }
       setUserPrefsSyncedUserId(userId);
@@ -5733,9 +5784,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let active = true;
     const userId = currentUser.id;
     const cacheKey = `huevify_listening_history_${userId}`;
-    const historySyncKey = `huevify_sync_history_${userId}_at`;
-    const historySyncDateKey = `huevify_sync_history_${userId}_date`;
-    const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
+    const historySyncKey = `huevify_sync_history_${userId}_v2_at`;
+    const historySyncDateKey = `huevify_sync_history_${userId}_v2_date`;
+    const cutoff = Date.now() - 3 * 365 * 24 * 60 * 60 * 1000;
     const normalizeHistory = (entries: Array<{ trackId: string; timestamp: number }>) => {
       const uniqueEntries = new Map<string, { trackId: string; timestamp: number }>();
       entries.forEach(entry => {
@@ -5744,13 +5795,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       return Array.from(uniqueEntries.values())
         .sort((left, right) => right.timestamp - left.timestamp || left.trackId.localeCompare(right.trackId))
-        .slice(0, 1000);
+        .slice(0, 5000);
     };
 
     const cachedHistory = StorageService.load<Array<{ trackId: string; timestamp: number }>>(cacheKey, []);
     const localHistory = StorageService
       .load<UserStreamRecord[]>('huevify_stream_history', [])
-      .filter(entry => entry.userId === `user_${userId}`)
+      .filter(entry => entry.userId === `user_${userId}` || entry.userId === userId)
       .map(entry => ({ trackId: entry.trackId, timestamp: entry.timestamp }));
     const initialHistory = normalizeHistory([...cachedHistory, ...localHistory]);
     setListeningHistoryUserId(userId);
@@ -5768,8 +5819,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       historyLoadSucceededRef.current[userId] = true;
       setListeningHistorySyncedUserId(userId);
     } else if (!isHistoryFresh) {
-      const sinceISO = new Date(cutoff).toISOString();
-      SupabaseService.fetchUserListeningHistory(`user_${userId}`, sinceISO, 1000).then(remoteHistory => {
+      SupabaseService.fetchUserListeningHistory(`user_${userId}`, undefined, 5000).then(remoteHistory => {
         if (!active) return;
         if (!remoteHistory) {
           historyLoadSucceededRef.current[userId] = false;
@@ -5779,7 +5829,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
         const latestLocalHistory = StorageService
           .load<UserStreamRecord[]>('huevify_stream_history', [])
-          .filter(entry => entry.userId === `user_${userId}`)
+          .filter(entry => entry.userId === `user_${userId}` || entry.userId === userId)
           .map(entry => ({ trackId: entry.trackId, timestamp: entry.timestamp }));
         const refreshedHistory = normalizeHistory([...remoteHistory, ...latestLocalHistory]);
         historyLoadSucceededRef.current[userId] = true;
@@ -5962,6 +6012,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (t.isUnreleased || !t.url) return false;
       if (upcomingAlbumTrackIds.has(t.id)) return false;
       if (t.album && upcomingAlbumTitles.includes(t.album.trim().toLowerCase())) return false;
+      if (isTrackBlocked(t)) return false;
       return true;
     });
 
@@ -6001,7 +6052,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? previous
         : recommendedTracks
     );
-  }, [tracks, albums, playlists, currentUser, listeningHistory, listeningHistoryUserId, appSettings.allowExplicitContent]);
+  }, [tracks, albums, playlists, currentUser, listeningHistory, listeningHistoryUserId, appSettings.allowExplicitContent, blockedArtists, blockedTrackIds]);
 
   // --- Refresh Daily Mix key at 00:00 in user's local timezone ---
   useEffect(() => {
@@ -6079,6 +6130,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!appSettings.allowExplicitContent && t.explicit) return false;
       if (upcomingAlbumTrackIds.has(t.id)) return false;
       if (t.album && upcomingAlbumTitles.has(t.album.trim().toLowerCase())) return false;
+      if (isTrackBlocked(t)) return false;
       return true;
     });
 
@@ -6360,6 +6412,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     remoteDailyMixByDate,
     recentlyPlayed,
     followedArtists,
+    blockedArtists,
+    blockedTrackIds,
     appSettings.allowExplicitContent,
     dailyDateKey
   ]);
@@ -6375,6 +6429,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         StorageService.save(`huevify_followed_artists_${currentUser.id}`, followedArtists);
     }
   }, [followedArtists, currentUser]);
+
+  useEffect(() => {
+    if (currentUser) {
+      StorageService.save(`huevify_blocked_artists_${currentUser.id}`, blockedArtists);
+    }
+  }, [blockedArtists, currentUser]);
+
+  useEffect(() => {
+    if (currentUser) {
+      StorageService.save(`huevify_blocked_tracks_${currentUser.id}`, blockedTrackIds);
+    }
+  }, [blockedTrackIds, currentUser]);
 
   // --- Navigation ---
   const syncWrappedHash = (_targetView: ViewState) => {
@@ -6452,6 +6518,142 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
   const isArtistFollowed = (artistName: string) => followedArtists.includes(artistName);
+
+  const normalizeArtistKey = (name?: string) => (name || '').trim().toLowerCase();
+
+  const extractComparableArtists = (track: Track): string[] => {
+    const out = new Set<string>();
+    const addName = (raw?: string) => {
+      if (!raw) return;
+      const trimmed = raw.trim().toLowerCase();
+      if (trimmed) out.add(trimmed);
+      raw
+        .split(/\s*,\s*|\s+&\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+with\s+/i)
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+        .forEach(part => out.add(part));
+    };
+    addName(track.artist);
+    if (Array.isArray(track.mainArtists)) {
+      track.mainArtists.forEach(addName);
+    }
+    return Array.from(out);
+  };
+
+  const isArtistBlocked = (artistName: string, list: string[] = blockedArtists): boolean => {
+    const key = normalizeArtistKey(artistName);
+    if (!key) return false;
+    return list.some(a => normalizeArtistKey(a) === key);
+  };
+
+  const isTrackIdBlocked = (trackId: string, list: string[] = blockedTrackIds): boolean => {
+    if (!trackId) return false;
+    return list.includes(trackId);
+  };
+
+  const isTrackBlockedWith = (track: Track, artistsList: string[], tracksList: string[]): boolean => {
+    if (!track) return false;
+    if (tracksList.includes(track.id)) return true;
+    if (Array.isArray(track.legacyIds) && track.legacyIds.some(lid => tracksList.includes(lid))) return true;
+    if (artistsList.length === 0) return false;
+    const blockedKeys = new Set(artistsList.map(normalizeArtistKey).filter(Boolean));
+    return extractComparableArtists(track).some(a => blockedKeys.has(a));
+  };
+
+  const isTrackBlocked = (track: Track): boolean =>
+    isTrackBlockedWith(track, blockedArtists, blockedTrackIds);
+
+  const skipIfCurrentBlocked = (nextBlockedArtists: string[], nextBlockedTracks: string[]) => {
+    if (!currentTrack) return;
+    if (!isTrackBlockedWith(currentTrack, nextBlockedArtists, nextBlockedTracks)) return;
+    const queueSource = currentQueue.length > 0 ? currentQueue : [];
+    const currentIdx = queueSource.findIndex(t => t.id === currentTrack.id);
+    let candidate: Track | undefined;
+    if (currentIdx !== -1) {
+      for (let i = 1; i < queueSource.length; i++) {
+        const probe = queueSource[(currentIdx + i) % queueSource.length];
+        if (!probe.isUnreleased && Boolean(probe.url) && !isTrackBlockedWith(probe, nextBlockedArtists, nextBlockedTracks)) {
+          candidate = probe;
+          break;
+        }
+      }
+    }
+    if (candidate) {
+      playTrack(candidate, queueSource, getNextAlbumContext(candidate));
+    } else {
+      setIsPlaying(false);
+      getActiveAudio().pause();
+    }
+  };
+
+  const toggleBlockArtist = (artistName: string) => {
+    const key = normalizeArtistKey(artistName);
+    if (!key) return;
+    const isEnLang = appSettings.language === 'English';
+    const wasBlocked = blockedArtists.some(a => normalizeArtistKey(a) === key);
+    const updated = wasBlocked
+      ? blockedArtists.filter(a => normalizeArtistKey(a) !== key)
+      : [...blockedArtists, artistName.trim()];
+
+    setBlockedArtists(updated);
+    if (currentUser) {
+      StorageService.save(`huevify_blocked_artists_${currentUser.id}`, updated);
+      if (isSupabaseConfigured()) {
+        SupabaseService.saveUserPreferences(currentUser.id, {
+          blockedArtists: updated
+        }).catch(e => console.warn('Supabase blocked artists sync error:', e));
+      }
+    }
+
+    if (!wasBlocked) {
+      uploadedDailyMixKeyRef.current = null;
+      setShuffleQueue(prev => prev.filter(t => !isTrackBlockedWith(t, updated, blockedTrackIds)));
+      skipIfCurrentBlocked(updated, blockedTrackIds);
+      showNotification(
+        isEnLang ? `${artistName} is now blocked` : `Артист ${artistName} заблокирован`,
+        'info'
+      );
+    } else {
+      showNotification(
+        isEnLang ? `${artistName} is unblocked` : `Артист ${artistName} разблокирован`,
+        'success'
+      );
+    }
+  };
+
+  const toggleBlockTrack = (trackId: string) => {
+    if (!trackId) return;
+    const isEnLang = appSettings.language === 'English';
+    const wasBlocked = blockedTrackIds.includes(trackId);
+    const updated = wasBlocked
+      ? blockedTrackIds.filter(id => id !== trackId)
+      : [...blockedTrackIds, trackId];
+
+    setBlockedTrackIds(updated);
+    if (currentUser) {
+      StorageService.save(`huevify_blocked_tracks_${currentUser.id}`, updated);
+      if (isSupabaseConfigured()) {
+        SupabaseService.saveUserPreferences(currentUser.id, {
+          blockedTracks: updated
+        }).catch(e => console.warn('Supabase blocked tracks sync error:', e));
+      }
+    }
+
+    if (!wasBlocked) {
+      uploadedDailyMixKeyRef.current = null;
+      setShuffleQueue(prev => prev.filter(t => !isTrackBlockedWith(t, blockedArtists, updated)));
+      skipIfCurrentBlocked(blockedArtists, updated);
+      showNotification(
+        isEnLang ? 'This track will not play anymore' : 'Этот трек больше не будет включаться',
+        'info'
+      );
+    } else {
+      showNotification(
+        isEnLang ? 'This track can play again' : 'Этот трек снова доступен',
+        'success'
+      );
+    }
+  };
 
   // Safe playback wrapper to prevent AbortError when switching tracks or toggling play
   const playAudioSafe = (audio: HTMLAudioElement) => {
@@ -6688,8 +6890,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setListeningHistoryUserId(currentUser.id);
       setListeningHistory(previous => {
         const updated = [{ trackId, timestamp: now }, ...previous]
-          .filter(entry => now - entry.timestamp <= 180 * 24 * 60 * 60 * 1000)
-          .slice(0, 500);
+          .filter(entry => now - entry.timestamp <= 3 * 365 * 24 * 60 * 60 * 1000)
+          .slice(0, 5000);
         StorageService.save(cacheKey, updated);
         return updated;
       });
@@ -6894,6 +7096,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // 1. Check if track is Explicit and allowed
     if (track.explicit && !appSettings.allowExplicitContent) {
         showNotification(t('allowExplicit'), "error");
+        return;
+    }
+
+    // 1b. Check if track or artist is blocked by the user
+    if (isTrackBlocked(track)) {
+        const isEnLang = appSettings.language === 'English';
+        showNotification(
+          isEnLang ? 'This track or artist is blocked' : 'Этот трек или артист заблокирован',
+          'info'
+        );
         return;
     }
 
@@ -7330,7 +7542,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const buildShuffleQueue = (startTrack?: Track | null, sourceQueue?: Track[]): Track[] => {
     // Strictly use the tracks from the active playlist / album queue
     let pool = sourceQueue && sourceQueue.length > 0 ? sourceQueue : getQueue();
-    pool = pool.filter(t => !t.isUnreleased && Boolean(t.url));
+    pool = pool.filter(t => !t.isUnreleased && Boolean(t.url) && !isTrackBlocked(t));
     if (!appSettings.allowExplicitContent) {
       pool = pool.filter(t => !t.explicit);
     }
@@ -7365,6 +7577,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const missingInQueue = targetPlaylistQueue.filter(t => 
         !t.isUnreleased && 
         Boolean(t.url) && 
+        !isTrackBlocked(t) &&
         !existingIds.has(t.id) &&
         (appSettings.allowExplicitContent || !t.explicit)
       );
@@ -7429,7 +7642,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const nextTrack = () => {
     if (isShuffle) {
-      let activeShuffled = shuffleQueue;
+      let activeShuffled = shuffleQueue.filter(t => !isTrackBlocked(t));
       const playlistQueue = currentQueue.length > 0 ? currentQueue : getViewQueue();
       if (activeShuffled.length === 0) {
         activeShuffled = buildShuffleQueue(currentTrack, playlistQueue);
@@ -7455,23 +7668,48 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
     }
     const idx = queue.findIndex(t => t.id === currentTrack?.id);
-    if (idx !== -1 && idx < queue.length - 1) {
-        const nextTrk = queue[idx + 1];
-        playTrack(nextTrk, queue, getNextAlbumContext(nextTrk));
-    } else if (playMode === PlayMode.CONTEXT) {
-        const firstTrk = queue[0];
-        playTrack(firstTrk, queue, getNextAlbumContext(firstTrk));
+    if (idx !== -1) {
+        for (let step = 1; step < queue.length; step++) {
+            const targetIdx = idx + step;
+            if (targetIdx >= queue.length) {
+                if (playMode !== PlayMode.CONTEXT) break;
+                const wrappedTrk = queue[targetIdx % queue.length];
+                if (!isTrackBlocked(wrappedTrk) && !wrappedTrk.isUnreleased && Boolean(wrappedTrk.url)) {
+                    playTrack(wrappedTrk, queue, getNextAlbumContext(wrappedTrk));
+                    return;
+                }
+            } else {
+                const candidate = queue[targetIdx];
+                if (!isTrackBlocked(candidate) && !candidate.isUnreleased && Boolean(candidate.url)) {
+                    playTrack(candidate, queue, getNextAlbumContext(candidate));
+                    return;
+                }
+            }
+        }
     } else {
-        setIsPlaying(false);
-        const activeAudio = getActiveAudio();
-        activeAudio.pause();
-        activeAudio.currentTime = 0;
+        const firstUnblocked = queue.find(t => !isTrackBlocked(t) && !t.isUnreleased && Boolean(t.url));
+        if (firstUnblocked) {
+            playTrack(firstUnblocked, queue, getNextAlbumContext(firstUnblocked));
+            return;
+        }
     }
+    setIsPlaying(false);
+    const activeAudio = getActiveAudio();
+    activeAudio.pause();
+    activeAudio.currentTime = 0;
   };
   handleListenCountRef.current = handleListenCount;
   nextTrackRef.current = nextTrack;
 
   const playNext = (trackToQueue: Track) => {
+    if (isTrackBlocked(trackToQueue)) {
+      const isEnLang = appSettings.language === 'English';
+      showNotification(
+        isEnLang ? 'This track or artist is blocked' : 'Этот трек или артист заблокирован',
+        'info'
+      );
+      return;
+    }
     if (isShuffle) {
       setShuffleQueue(prev => [trackToQueue, ...prev.filter(t => t.id !== trackToQueue.id)]);
       return;
@@ -7496,12 +7734,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const queue = getQueue();
     if (queue.length === 0) return;
     const idx = queue.findIndex(t => t.id === currentTrack?.id);
-    if (idx > 0) {
-        const prevTrk = queue[idx - 1];
-        playTrack(prevTrk, queue, getNextAlbumContext(prevTrk));
+    if (idx !== -1) {
+        for (let step = 1; step < queue.length; step++) {
+            const targetIdx = (idx - step + queue.length) % queue.length;
+            const candidate = queue[targetIdx];
+            if (!isTrackBlocked(candidate) && !candidate.isUnreleased && Boolean(candidate.url)) {
+                playTrack(candidate, queue, getNextAlbumContext(candidate));
+                return;
+            }
+        }
     } else {
-        const lastTrk = queue[queue.length - 1];
-        playTrack(lastTrk, queue, getNextAlbumContext(lastTrk));
+        for (let i = queue.length - 1; i >= 0; i--) {
+            if (!isTrackBlocked(queue[i]) && !queue[i].isUnreleased && Boolean(queue[i].url)) {
+                playTrack(queue[i], queue, getNextAlbumContext(queue[i]));
+                return;
+            }
+        }
     }
   };
 
@@ -8360,7 +8608,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       getUserAccountCreatedAt, getUserListeningHistory7Days, submitUserVerificationRequest, updateUserVerificationStatus, applyUserStreamRestriction, liftUserStreamRestriction, refreshUserModerationData,
       editorialPlaylists, editorialSubmissions, submitEditorialTrackRequest, markEditorialDecisionsSeen, approveEditorialSubmission, rejectEditorialSubmission, updateEditorialPlaylistTracks,
       releaseRequests, profileEditRequests, hasModerator, existingArtists, getTrackByHueq,
-      tracks, setTracks, albums, playlists, recommendations, dailyMix, recentlyPlayed, recentContexts, followedArtists, currentTrack, setCurrentTrack, currentQueue, isPlaying, playMode, isShuffle, volume, progress, duration, view,
+      tracks, setTracks, albums, playlists, recommendations, dailyMix, recentlyPlayed, recentContexts, followedArtists, blockedArtists, blockedTrackIds, userListeningHistory: currentUser && listeningHistoryUserId === currentUser.id ? listeningHistory : [], dailyDateKey, currentTrack, setCurrentTrack, currentQueue, isPlaying, playMode, isShuffle, volume, progress, duration, view,
       isCreatePlaylistOpen, setCreatePlaylistOpen, playlistIdToEdit, setPlaylistIdToEdit,
       isMobilePlayerOpen, setMobilePlayerOpen,
       isFullScreenLyricsOpen, setFullScreenLyricsOpen, toggleFullScreenLyrics,
@@ -8369,7 +8617,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDeleteModalOpen, playlistToDelete, openDeleteModal, closeDeleteModal, confirmDeletePlaylist,
       isProfileModalOpen, setProfileModalOpen, likedPlaylistId, notifications, showNotification, dismissNotification,
       shareModalData, openShareModal, closeShareModal, popularMode, setPopularMode,
-      setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, getPlaybackSnapshot, setVolume, toggleRepeat, toggleShuffle,
+      setView, goToArtist, getArtistStats, toggleFollowArtist, isArtistFollowed, toggleBlockArtist, isArtistBlocked, toggleBlockTrack, isTrackBlocked, isTrackIdBlocked, goBack, playTrack, playNext, togglePlay, nextTrack, prevTrack, seek, getPlaybackSnapshot, setVolume, toggleRepeat, toggleShuffle,
       createPlaylist, editPlaylist, deletePlaylist, addToPlaylist, removeFromPlaylist, togglePlaylistSave, toggleLike, isLiked,
       toggleAlbumLike, isAlbumLiked, isSupabaseConnected, clearAppCache, getTrackStreamInfo, reloadArtistAndModerationData,
       wrapped2026Summary, isWrapped2026Loading, loadOrComputeWrapped2026, markWrapped2026Completed, saveWrapped2026PlaylistAction, pauseMainPlayerForOverlay, openWrapped2026, exitWrapped2026,

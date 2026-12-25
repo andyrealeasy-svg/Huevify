@@ -12,6 +12,7 @@ import { TrackMenuModal } from './TrackMenuModal.tsx';
 import { SmartImage } from './SmartImage.tsx';
 import { SnowfallOverlay } from './SnowfallOverlay.tsx';
 import { useSmoothPlaybackProgress } from '../hooks/useSmoothPlaybackProgress.ts';
+import { AboutArtistCard } from './AboutArtistCard.tsx';
 
 const formatTime = (seconds: number) => {
     if (!seconds) return "0:00";
@@ -653,7 +654,7 @@ export const FullScreenPlayer = () => {
       </div>
 
       {/* SPOTIFY-STYLE LYRICS PREVIEW CARD (When user scrolls down) */}
-      <div className="relative z-10 max-w-md mx-auto w-full mt-6 mb-8">
+      <div className="relative z-10 max-w-md mx-auto w-full mt-6 mb-6">
         <div 
           onClick={() => setFullScreenLyricsOpen(true)}
           className={`p-5 rounded-2xl border transition-all duration-200 relative overflow-hidden cursor-pointer group ${
@@ -734,6 +735,15 @@ export const FullScreenPlayer = () => {
           </div>
         </div>
       </div>
+
+      {/* About the Artist Card */}
+      {allArtists[0] && (
+        <AboutArtistCard
+          artistName={allArtists[0]}
+          fallbackCover={cover}
+          onNavigate={() => setMobilePlayerOpen(false)}
+        />
+      )}
 
       {/* Options Menu Bottom Sheet Modal */}
       <TrackMenuModal

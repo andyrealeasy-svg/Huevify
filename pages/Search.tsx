@@ -1,31 +1,119 @@
 import React, { useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
-import { Search as SearchIcon, Play, Heart, ListMusic, User, ArrowLeft, Music2, Check } from '../components/Icons.tsx';
-import { ExplicitBadge } from '../components/ExplicitBadge.tsx';
-import { PlayingVisualizer } from '../components/PlayingVisualizer.tsx';
+import { Search as SearchIcon, Play, ListMusic, User, ArrowLeft, Music2, Check, Clock } from '../components/Icons.tsx';
 import { TrackRow } from '../components/TrackRow.tsx';
 import { extractReleaseDateParts } from '../utils/dateUtils.ts';
+import { formatCompactNumber } from '../utils/formatters.ts';
 import { SmartImage } from '../components/SmartImage.tsx';
+import { EditorialPlaylistCover } from '../components/EditorialPlaylistCover.tsx';
 import { useInfinitePagination } from '../hooks/useInfinitePagination.ts';
-
-const formatDuration = (seconds: number) => {
-    // Ensure seconds is an integer to avoid float residuals like .123 showing up in modulo
-    const totalSeconds = Math.floor(seconds);
-    const min = Math.floor(totalSeconds / 60);
-    const sec = totalSeconds % 60;
-    return `${min}:${sec.toString().padStart(2, '0')}`;
-};
 
 const formatPlays = (plays: number) => {
     return new Intl.NumberFormat('en-US').format(plays);
 };
 
 export const Search = () => {
-  const { tracks, playlists, playTrack, isLiked, toggleLike, setView, currentUser, existingArtists, artistAccounts, goToArtist, view, albums, goBack, appSettings, getTrackCover, getAlbumCover, getArtistAvatar, releaseRequests, currentTrack, isPlaying, t, trackPlaysStatus } = useStore();
+  const {
+    tracks,
+    playlists,
+    editorialPlaylists,
+    dailyChart,
+    weeklyChart,
+    playTrack,
+    setView,
+    existingArtists,
+    artistAccounts,
+    goToArtist,
+    getArtistStats,
+    view,
+    albums,
+    goBack,
+    appSettings,
+    getTrackCover,
+    getAlbumCover,
+    getArtistAvatar,
+    releaseRequests,
+    isTrackBlocked,
+    t,
+    trackPlaysStatus
+  } = useStore();
   const isEn = appSettings?.language === 'English';
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const [query, setQuery] = useState("");
   const [selectedGenreYear, setSelectedGenreYear] = useState<string>("all");
+
+  const previewCharts = dailyChart.slice(0, 3);
+  const previewWeeklyCharts = weeklyChart.slice(0, 3);
+
+  // Top 10 artists by monthly plays (moved from Home)
+  const topArtists = useMemo(() => {
+    const artistNamesMap = new Map<string, string>();
+
+    existingArtists.forEach(name => {
+      if (name && name.trim()) {
+        const clean = name.trim().toLowerCase();
+        if (!artistNamesMap.has(clean)) artistNamesMap.set(clean, name.trim());
+      }
+    });
+
+    artistAccounts.forEach(acc => {
+      if (acc.artistName && acc.artistName.trim()) {
+        const clean = acc.artistName.trim().toLowerCase();
+        if (!artistNamesMap.has(clean)) artistNamesMap.set(clean, acc.artistName.trim());
+      }
+    });
+
+    albums.forEach(alb => {
+      if (alb.artist && alb.artist.trim()) {
+        const clean = alb.artist.trim().toLowerCase();
+        if (!artistNamesMap.has(clean)) artistNamesMap.set(clean, alb.artist.trim());
+      }
+    });
+
+    tracks.forEach(tr => {
+      if (tr.artist && tr.artist.trim()) {
+        const clean = tr.artist.trim().toLowerCase();
+        if (!artistNamesMap.has(clean)) artistNamesMap.set(clean, tr.artist.trim());
+      }
+      if (Array.isArray(tr.mainArtists)) {
+        tr.mainArtists.forEach(ma => {
+          if (ma && ma.trim()) {
+            const clean = ma.trim().toLowerCase();
+            if (!artistNamesMap.has(clean)) artistNamesMap.set(clean, ma.trim());
+          }
+        });
+      }
+    });
+
+    const list = Array.from(artistNamesMap.values()).map(name => {
+      const clean = name.toLowerCase();
+      const artistTracks = tracks.filter(t => {
+        const matchesArtist = (t.artist || '').trim().toLowerCase() === clean;
+        const matchesMain = Array.isArray(t.mainArtists) && t.mainArtists.some(m => (m || '').trim().toLowerCase() === clean);
+        return matchesArtist || matchesMain;
+      });
+      const stats = getArtistStats(name);
+      const acc =
+        artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === clean && a.status === 'APPROVED' && a.avatar) ||
+        artistAccounts.find(a => (a.artistName || '').trim().toLowerCase() === clean && a.avatar);
+      const photo = acc?.avatar || getArtistAvatar(name) || (artistTracks[0] ? getTrackCover(artistTracks[0]) : '');
+
+      return {
+        name,
+        photo,
+        monthlyPlays: stats.monthlyPlays,
+        monthlyStatsStatus: stats.status
+      };
+    });
+
+    return list.sort((a, b) => b.monthlyPlays - a.monthlyPlays).slice(0, 10);
+  }, [existingArtists, artistAccounts, albums, tracks, getArtistStats, getArtistAvatar, getTrackCover]);
+
+  const formatArtistMonthlyPlays = (plays: number, status?: 'loading' | 'ready' | 'error'): string => {
+    if (status === 'loading') return `... ${t('monthlyPlays')}`;
+    if (status === 'error') return `— ${t('monthlyPlays')}`;
+    return `${formatCompactNumber(plays, isEn)} ${t('monthlyPlays')}`;
+  };
 
   const filteredTracks = useMemo(() => {
     const q = query.toLowerCase();
@@ -93,7 +181,6 @@ export const Search = () => {
       return s;
   };
 
-  // Calculate total plays for an album across all its tracks
   const getAlbumPlays = (album: any): number => {
       return (album.trackIds || []).reduce((sum: number, tid: string) => {
           const tr = tracks.find(t => t.id === tid);
@@ -108,12 +195,9 @@ export const Search = () => {
       return albumTracks.every((tr: any) => Boolean(tr?.playsConfirmed) || (tr?.plays || 0) > 0) || trackPlaysStatus === 'ready';
   };
 
-  // Get album's primary/main genre
   const getAlbumMainGenre = (album: any): string => {
-      // 1. Direct genre assigned to album
       if (album.genre) return album.genre;
       
-      // 2. Look up matching release request (from which album was published)
       const req = releaseRequests?.find(r => 
           r.id === album.id || 
           `dist_alb_${r.id}` === album.id || 
@@ -122,15 +206,12 @@ export const Search = () => {
       );
       if (req?.genre) return req.genre;
 
-      // 3. Fallback: Determine majority genre among tracks in the album, or first track
       const albumTracks = tracks.filter(t => album.trackIds?.includes(t.id));
       if (albumTracks.length > 0) {
           const genreCounts: Record<string, number> = {};
           for (const tr of albumTracks) {
               const g = tr.genre;
-              if (g) {
-                  genreCounts[g] = (genreCounts[g] || 0) + 1;
-              }
+              if (g) genreCounts[g] = (genreCounts[g] || 0) + 1;
           }
           let bestGenre = '';
           let maxCount = 0;
@@ -149,7 +230,6 @@ export const Search = () => {
   const getGenreMedia = (genreName: string): { src: string | null; thumb?: string } => {
       const targetKey = normalizeGenre(genreName);
 
-      // Find albums whose primary genre matches this genre, sorted by total plays descending
       const genreAlbums = albums
           .filter(a => {
               if (a.isUpcoming || a.isAnnouncement) return false;
@@ -167,7 +247,6 @@ export const Search = () => {
           if (cover) return { src: cover, thumb };
       }
 
-      // If no full album, check any release in this genre
       const anyGenreReleases = albums
           .filter(a => {
               if (a.isUpcoming || a.isAnnouncement) return false;
@@ -183,14 +262,12 @@ export const Search = () => {
           if (cover) return { src: cover, thumb };
       }
 
-      // Fallback: If no albums exist at all for this genre, use top track in this genre
       const genreTracks = tracks.filter(t => !t.isUnreleased && (normalizeGenre(t.genre) === targetKey || t.genre === genreName || (t.genre && t.genre.includes(genreName))));
       if (genreTracks.length === 0) return { src: null };
       const topTrack = [...genreTracks].sort((a, b) => (b.plays || 0) - (a.plays || 0))[0];
       return { src: getTrackCover(topTrack), thumb: topTrack.coverThumb };
   };
 
-  // Pre-compute Genre View data unconditionally before early returns so React Hooks rules hold cleanly
   const genreComputed = useMemo(() => {
     if (view.type !== 'GENRE') return null;
     const genreId = view.id;
@@ -332,7 +409,6 @@ export const Search = () => {
   if (view.type === 'GENRE' && genreComputed) {
       const { genreDisplayName, genreColor, genreTracks, genreAlbums, tracksByYear, activeYearKey, displayYearGroups } = genreComputed;
 
-      // Build visible year groups preserving year headers and full track count badges
       const visibleByYearKey = new Map<string, typeof genreTracks>();
       paginatedGenreEntries.visibleItems.forEach(entry => {
         const list = visibleByYearKey.get(entry.yearKey) || [];
@@ -360,8 +436,6 @@ export const Search = () => {
               </div>
 
               <div className="px-4 md:px-8 py-4 animate-slide-up">
-                  
-                  {/* Genre Albums */}
                   {genreAlbums.length > 0 && (
                       <div className="mb-8">
                           <h2 className="text-2xl font-bold mb-4">{t('popularReleases')}</h2>
@@ -387,12 +461,10 @@ export const Search = () => {
                       </div>
                   )}
 
-                  {/* Genre Tracks Divided by Year */}
                   <div className="flex items-center justify-between mb-4">
                       <h2 className="text-2xl font-bold">{t('allTracks')}</h2>
                   </div>
 
-                  {/* Year Filter Pills if multiple years */}
                   {tracksByYear.length > 1 && (
                       <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-6 no-scrollbar">
                           <button
@@ -474,7 +546,7 @@ export const Search = () => {
 
   // --- SEARCH VIEW ---
   return (
-    <div className="p-8 pb-32 bg-background flex-1 overflow-y-auto h-full page-enter">
+    <div className="p-4 md:p-8 pb-64 bg-background flex-1 overflow-y-auto h-full page-enter">
       <div className="mb-8 relative">
         <SearchIcon 
           className={`absolute left-4 top-3.5 transition-colors ${
@@ -498,7 +570,6 @@ export const Search = () => {
 
       {query ? (
         <div className="flex flex-col gap-8 animate-in fade-in">
-           
            {/* Artists Section */}
            {filteredArtists.length > 0 && (
                <div>
@@ -594,12 +665,12 @@ export const Search = () => {
                                        ) : (
                                            <Music2 size={32} className="text-secondary" />
                                        )}
-                                       {/* Overlay Play Button */}
                                        <div 
                                            onClick={(e) => {
                                                e.stopPropagation();
-                                               if (albumTracks.length > 0) {
-                                                   playTrack(albumTracks[0], albumTracks, album.id);
+                                               const unblocked = albumTracks.filter(tr => !tr.isUnreleased && Boolean(tr.url) && !isTrackBlocked(tr));
+                                               if (unblocked.length > 0) {
+                                                   playTrack(unblocked[0], unblocked, album.id);
                                                }
                                            }}
                                            className="absolute bottom-2 right-2 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
@@ -650,13 +721,12 @@ export const Search = () => {
                                         ) : (
                                             <ListMusic size={32} className="text-secondary" />
                                         )}
-                                        {/* Overlay Play Button */}
                                         <div
                                             onClick={(e) => {
                                                 e.stopPropagation();
                                                 const plTracks = (pl.tracks || [])
                                                   .map((tid: string) => tracks.find(tr => tr.id === tid))
-                                                  .filter((tr): tr is NonNullable<typeof tr> => Boolean(tr && !tr.isUnreleased && tr.url));
+                                                  .filter((tr): tr is NonNullable<typeof tr> => Boolean(tr && !tr.isUnreleased && tr.url && !isTrackBlocked(tr)));
                                                 if (plTracks.length > 0) {
                                                     playTrack(plTracks[0], plTracks, undefined, pl.id);
                                                 }
@@ -685,31 +755,243 @@ export const Search = () => {
            )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6 animate-appear">
-           {/* Genres Tiles */}
-           {genres.map(genre => {
-             const genreMedia = getGenreMedia(genre.id);
-             return (
-             <div 
-               key={genre.id} 
-               onClick={() => setView({ type: 'GENRE', id: genre.id })}
-               className={`aspect-[2/1] ${genre.color} p-6 font-bold text-3xl md:text-4xl relative overflow-hidden cursor-pointer hover:scale-[1.02] transition shadow-lg group ${
-                 isLiquidGlass
-                   ? 'max-md:rounded-2xl max-md:border max-md:border-white/20 max-md:shadow-[0_10px_28px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:rounded-lg'
-                   : 'rounded-lg'
-               }`}
-             >
-                <span className="relative z-10">{t(genre.key)}</span>
-                {genreMedia.src && (
-                    <div className="absolute -bottom-4 -right-8 w-32 h-32 rotate-[25deg] rounded-lg group-hover:rotate-[30deg] group-hover:scale-110 transition shadow-2xl overflow-hidden">
-                        <SmartImage src={genreMedia.src} thumbSrc={genreMedia.thumb} useThumb={true} alt={t(genre.key)} className="w-full h-full object-cover" />
+        <div className="flex flex-col gap-10 animate-appear">
+          {/* 1. Плейлисты Huevify */}
+          {editorialPlaylists.length > 0 && (
+            <section>
+              <h3 className="text-xl md:text-2xl font-bold mb-4">
+                {isEn ? 'Huevify Playlists' : 'Плейлисты Huevify'}
+              </h3>
+              <div className="flex overflow-x-auto gap-4 pb-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-5 md:pb-0 snap-x no-scrollbar">
+                {editorialPlaylists.map(edPl => {
+                  const plTracks = (edPl.trackIds || [])
+                    .map(tid => tracks.find(tr => tr.id === tid))
+                    .filter((tr): tr is typeof tracks[0] => Boolean(tr && !tr.isUnreleased && tr.url));
+                  const leadTrack = plTracks[0] || (edPl.trackIds[0] ? tracks.find(tr => tr.id === edPl.trackIds[0]) : undefined);
+                  const leadArtistName = leadTrack?.artist || '';
+                  const leadAvatarUrl = (leadArtistName ? getArtistAvatar(leadArtistName) : undefined) || (leadTrack ? getTrackCover(leadTrack) : '');
+
+                  return (
+                    <div
+                      key={edPl.id}
+                      onClick={() => setView({ type: 'PLAYLIST', id: edPl.id })}
+                      className={`w-[155px] md:w-auto p-3 md:p-4 cursor-pointer group snap-start flex flex-col flex-shrink-0 hover-scale transition-all ${
+                        isLiquidGlass
+                          ? 'max-md:bg-white/[0.06] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-2xl max-md:shadow-[0_8px_20px_-4px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] md:bg-surface md:hover:bg-surface-highlight md:rounded-2xl'
+                          : 'bg-surface hover:bg-surface-highlight rounded-2xl'
+                      }`}
+                    >
+                      <div className="relative mb-3 w-full aspect-square rounded-lg overflow-hidden shadow-lg bg-[#070709]">
+                        <EditorialPlaylistCover
+                          size="md"
+                          name={edPl.name}
+                          theme={edPl.accentTheme}
+                          displayOrder={edPl.displayOrder}
+                          artistName={leadArtistName}
+                          artistAvatarUrl={leadAvatarUrl}
+                          className="w-full h-full"
+                        />
+                        {plTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const unblocked = plTracks.filter(tr => !isTrackBlocked(tr));
+                              if (unblocked.length > 0) {
+                                playTrack(unblocked[0], unblocked, undefined, edPl.id);
+                              } else {
+                                setView({ type: 'PLAYLIST', id: edPl.id });
+                              }
+                            }}
+                            aria-label={isEn ? `Play ${edPl.name}` : `Слушать ${edPl.name}`}
+                            className="absolute bottom-2 right-2 z-20 w-10 h-10 bg-primary rounded-full flex items-center justify-center shadow-primary-glow opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-300"
+                          >
+                            <Play fill="black" size={20} className="text-black ml-1" />
+                          </button>
+                        )}
+                      </div>
+                      <h4 className="font-bold text-[13px] md:text-sm leading-snug line-clamp-2 text-white group-hover:text-primary transition-colors">
+                        {edPl.name}
+                      </h4>
+                      <p className="text-xs text-secondary truncate mt-0.5 tabular-nums">
+                        {edPl.description}
+                        {plTracks.length > 0 ? ` · ${plTracks.length}` : ''}
+                      </p>
                     </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 2. Плитки с жанрами */}
+          <section>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-6">
+              {genres.map(genre => {
+                const genreMedia = getGenreMedia(genre.id);
+                return (
+                  <div 
+                    key={genre.id} 
+                    onClick={() => setView({ type: 'GENRE', id: genre.id })}
+                    className={`aspect-[2/1] ${genre.color} p-6 font-bold text-3xl md:text-4xl relative overflow-hidden cursor-pointer hover:scale-[1.02] transition shadow-lg group ${
+                      isLiquidGlass
+                        ? 'max-md:rounded-2xl max-md:border max-md:border-white/20 max-md:shadow-[0_10px_28px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.25)] md:rounded-lg'
+                        : 'rounded-lg'
+                    }`}
+                  >
+                    <span className="relative z-10">{t(genre.key)}</span>
+                    {genreMedia.src && (
+                      <div className="absolute -bottom-4 -right-8 w-32 h-32 rotate-[25deg] rounded-lg group-hover:rotate-[30deg] group-hover:scale-110 transition shadow-2xl overflow-hidden">
+                        <SmartImage src={genreMedia.src} thumbSrc={genreMedia.thumb} useThumb={true} alt={t(genre.key)} className="w-full h-full object-cover" />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3. Оба чарта: Huevify Daily Top 25 & Weekly Top 25 */}
+          <section className="flex flex-col gap-8">
+            <div>
+              <div className="flex items-end justify-between mb-4">
+                <h3 className="text-xl md:text-2xl font-bold">{t('dailyTop')}</h3>
+                <button 
+                  onClick={() => setView({ type: 'CHARTS' })}
+                  className="text-xs font-bold text-secondary hover:text-white uppercase tracking-wider mb-1"
+                >
+                  {t('showAll')}
+                </button>
+              </div>
+              <div className="flex flex-col gap-1">
+                {previewCharts.length === 0 ? (
+                  <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
+                    <Clock size={16} className="text-primary" />
+                    <span>{t('chartCyclePendingDesc', isEn ? 'Daily tracking is in progress. The chart updates daily at 21:00 UTC+3.' : 'Суточный учёт в процессе. Обновление чарта ежедневно в 21:00 UTC+3.')}</span>
+                  </div>
+                ) : (
+                  previewCharts.map((track, idx) => (
+                    <TrackRow 
+                      key={track.id} 
+                      track={track} 
+                      index={idx} 
+                      queue={previewCharts} 
+                      showDailyPlays={true} 
+                    />
+                  ))
                 )}
-             </div>
-           )})}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-end justify-between mb-4">
+                <h3 className="text-xl md:text-2xl font-bold">{t('weeklyTop')}</h3>
+                <button 
+                  onClick={() => setView({ type: 'WEEKLY_CHARTS' })}
+                  className="text-xs font-bold text-secondary hover:text-white uppercase tracking-wider mb-1"
+                >
+                  {t('showAll')}
+                </button>
+              </div>
+              <div className="flex flex-col gap-1">
+                {previewWeeklyCharts.length === 0 ? (
+                  <div className="text-secondary text-sm p-4 bg-surface/30 rounded-lg flex items-center gap-2">
+                    <Clock size={16} className="text-cyan-400" />
+                    <span>{t('weeklyChartCyclePendingDesc', isEn ? 'Weekly tracking is in progress. The chart updates every Thursday at 21:00 UTC+3.' : 'Недельный учёт в процессе. Обновление чарта каждый четверг в 21:00 UTC+3.')}</span>
+                  </div>
+                ) : (
+                  previewWeeklyCharts.map((track, idx) => (
+                    <TrackRow 
+                      key={track.id} 
+                      track={track} 
+                      index={idx} 
+                      queue={previewWeeklyCharts} 
+                      showWeeklyPlays={true} 
+                    />
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 4. Топ артистов */}
+          <section>
+            <h3 className="text-xl md:text-2xl font-bold mb-4">
+              {t('topArtists', isEn ? 'Top Artists' : 'Топ артистов')}
+            </h3>
+            <div className="flex overflow-x-auto gap-4 md:grid md:grid-cols-4 md:overflow-visible lg:grid-cols-5 pb-4 md:pb-0 snap-x no-scrollbar">
+              {topArtists.length === 0 ? (
+                <div className="text-secondary text-sm p-4 bg-surface/40 rounded-lg col-span-full">
+                  {t('noResults', isEn ? 'No artists' : 'Нет артистов')}
+                </div>
+              ) : (
+                topArtists.map((artist, idx) => {
+                  const targetName = (artist.name || '').trim().toLowerCase();
+                  const matchingAccounts = artistAccounts.filter(
+                    a => (a.artistName || '').trim().toLowerCase() === targetName
+                  );
+                  const acc =
+                    matchingAccounts.find(a => a.status === 'APPROVED' && a.isVerified) ||
+                    matchingAccounts.find(a => a.isVerified) ||
+                    matchingAccounts.find(a => a.status === 'APPROVED') ||
+                    matchingAccounts[0];
+                  const isRegistered = Boolean(acc);
+                  const isVerified = Boolean(acc && acc.isVerified);
+
+                  return (
+                    <div 
+                      key={artist.name} 
+                      onClick={() => goToArtist(artist.name)}
+                      className={`w-[155px] md:w-auto p-4 cursor-pointer group snap-start flex-shrink-0 hover-scale transition-all flex flex-col items-center text-center ${
+                        isLiquidGlass
+                          ? 'max-md:bg-white/[0.06] max-md:backdrop-blur-2xl max-md:border max-md:border-white/15 max-md:rounded-2xl max-md:shadow-[0_8px_20px_-4px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.2)] md:bg-surface md:hover:bg-surface-highlight md:rounded-2xl'
+                          : 'bg-surface hover:bg-surface-highlight rounded-2xl'
+                      }`}
+                    >
+                      <div className="w-28 h-28 sm:w-32 sm:h-32 aspect-square rounded-full overflow-hidden bg-zinc-800 shadow-xl mb-3 flex-shrink-0">
+                        {artist.photo ? (
+                          <img 
+                            src={artist.photo} 
+                            alt={artist.name} 
+                            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" 
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-zinc-800 text-secondary">
+                            <User size={44} />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-2xl md:text-3xl font-black text-white tracking-tight leading-none mb-1.5">
+                        №{idx + 1}
+                      </div>
+
+                      <div className="flex items-center justify-center gap-1.5 max-w-full px-1 mb-1">
+                        <h4 className="text-base md:text-lg font-bold text-white truncate group-hover:text-primary transition-colors leading-snug">
+                          {artist.name}
+                        </h4>
+                        {isVerified ? (
+                          <span title={isEn ? 'Verified artist' : 'Подтвержденный артист'} className="w-4 h-4 rounded-full bg-blue-500 flex items-center justify-center text-white shrink-0 shadow-sm shadow-blue-500/30">
+                            <Check size={9.5} strokeWidth={3.5} />
+                          </span>
+                        ) : isRegistered ? (
+                          <span title={isEn ? 'Registered artist' : 'Зарегистрированный артист'} className="w-3.5 h-3.5 rounded-full bg-zinc-600 flex items-center justify-center text-zinc-200 shrink-0">
+                            <Check size={8} strokeWidth={3} />
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <p className="text-xs text-secondary truncate max-w-full font-medium">
+                        {formatArtistMonthlyPlays(artist.monthlyPlays, artist.monthlyStatsStatus)}
+                      </p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
         </div>
       )}
     </div>
   );
 };
-

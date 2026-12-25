@@ -4,7 +4,7 @@ import { useStore } from '../context/StoreContext.tsx';
 import { Track } from '../types.ts';
 import { 
   Heart, Plus, Trash2, ListMusic, Disc, User, ChevronRight, 
-  ArrowLeft, X 
+  ArrowLeft, X, Ban 
 } from './Icons.tsx';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
 import { SmartImage } from './SmartImage.tsx';
@@ -28,7 +28,8 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
     isLiked, toggleLike, openAddToPlaylist, removeFromPlaylist, 
     playlists, currentUser, showNotification, goToArtist, 
     albums, setView, getTrackCover, getArtistAvatar, tracks, t, appSettings, playNext,
-    setQueueOpen, isShuffle, getUpcomingTracks 
+    setQueueOpen, isShuffle, getUpcomingTracks,
+    isTrackIdBlocked, isTrackBlocked, toggleBlockTrack
   } = useStore();
 
   const [menuView, setMenuView] = useState<'main' | 'artists' | 'remove_playlist'>('main');
@@ -45,6 +46,9 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
   const isLiquidGlass = appSettings?.liquidGlassNav !== false;
   const coverUrl = getTrackCover(track, contextAlbumId);
   const isTrackLiked = isLiked(track.id);
+  const isDirectlyBlocked = isTrackIdBlocked(track.id);
+  const isBlockedOverall = isTrackBlocked(track);
+  const isBlockedViaArtist = isBlockedOverall && !isDirectlyBlocked;
 
   // Helper to extract all main artists
   const getTrackArtists = (tObj: Track): string[] => {
@@ -288,6 +292,35 @@ export const TrackMenuModal: React.FC<TrackMenuModalProps> = ({
                 {allArtists.length > 1 && (
                   <ChevronRight size={18} className="text-white/40 group-hover:text-white shrink-0 ml-2" />
                 )}
+              </button>
+
+              {/* 7. Не включать этот трек */}
+              <button
+                onClick={() => {
+                  toggleBlockTrack(track.id);
+                  onClose();
+                }}
+                className="flex items-center gap-3.5 w-full py-3 px-2 rounded-xl text-left hover:bg-white/10 active:bg-white/15 transition group"
+              >
+                <div className={`w-9 h-9 rounded-full bg-white/5 flex items-center justify-center shrink-0 group-hover:bg-white/10 transition ${
+                  isDirectlyBlocked ? 'text-white/80' : 'text-red-400'
+                }`}>
+                  <Ban size={18} />
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className={`text-sm font-medium ${
+                    isDirectlyBlocked ? 'text-white/90 group-hover:text-white' : 'text-red-400 group-hover:text-red-300'
+                  }`}>
+                    {isDirectlyBlocked
+                      ? (isEn ? 'Allow this track to play' : 'Снова включать этот трек')
+                      : (isEn ? "Don't play this track" : 'Не включать этот трек')}
+                  </span>
+                  {isBlockedViaArtist && (
+                    <span className="text-[11px] text-white/50 truncate">
+                      {isEn ? 'Artist is currently blocked' : 'Артист сейчас заблокирован'}
+                    </span>
+                  )}
+                </div>
               </button>
             </div>
           </>

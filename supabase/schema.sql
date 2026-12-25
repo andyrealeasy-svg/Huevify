@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS public.user_preferences (
     liked_tracks JSONB DEFAULT '[]'::jsonb,
     liked_album_ids JSONB DEFAULT '[]'::jsonb,
     followed_artists JSONB DEFAULT '[]'::jsonb,
+    blocked_artists JSONB DEFAULT '[]'::jsonb,
+    blocked_tracks JSONB DEFAULT '[]'::jsonb,
     recently_played JSONB DEFAULT '[]'::jsonb,
     settings JSONB DEFAULT '{}'::jsonb,
     updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -228,6 +230,8 @@ ALTER TABLE public.release_drafts ADD COLUMN IF NOT EXISTS linked_release_id TEX
 
 -- Migration for user_preferences table
 ALTER TABLE public.user_preferences ADD COLUMN IF NOT EXISTS liked_tracks JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.user_preferences ADD COLUMN IF NOT EXISTS blocked_artists JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.user_preferences ADD COLUMN IF NOT EXISTS blocked_tracks JSONB DEFAULT '[]'::jsonb;
 
 -- 11. Track Play Logs (Detailed play event log for real-time daily chart analytics)
 CREATE TABLE IF NOT EXISTS public.track_play_logs (

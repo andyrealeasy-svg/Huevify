@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../context/StoreContext.tsx';
-import { Play, Pause, SkipBack, SkipForward, Repeat, Shuffle, Volume1, Volume2, VolumeX, Heart, Plus, ListMusic, MoreHorizontal, Mic2 } from './Icons.tsx';
+import { Play, Pause, SkipBack, SkipForward, Repeat, Shuffle, Volume1, Volume2, VolumeX, Heart, Plus, ListMusic, MoreHorizontal, Mic2, PanelRight } from './Icons.tsx';
 import { PlayMode } from '../types.ts';
 import { extractColorFromImage } from '../utils/colorExtractor.ts';
 import { ExplicitBadge } from './ExplicitBadge.tsx';
@@ -90,7 +90,12 @@ const formatTime = (seconds: number) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
-export const Player = () => {
+interface PlayerProps {
+  isNowPlayingOpen?: boolean;
+  onToggleNowPlaying?: () => void;
+}
+
+export const Player: React.FC<PlayerProps> = ({ isNowPlayingOpen = true, onToggleNowPlaying }) => {
   const { 
     currentTrack, isPlaying, togglePlay, nextTrack, prevTrack, 
     progress, duration, seek, getPlaybackSnapshot, volume, setVolume, playMode, toggleRepeat,
@@ -472,6 +477,24 @@ export const Player = () => {
         >
           <Mic2 size={20} />
         </button>
+
+        {/* Now Playing Right Sidebar Toggle on Desktop */}
+        {onToggleNowPlaying && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleNowPlaying();
+            }}
+            className={`hidden lg:inline-flex transition p-1.5 rounded-full hover:bg-white/10 active:scale-95 ${
+              isNowPlayingOpen ? 'text-primary' : 'text-secondary hover:text-white'
+            }`}
+            title={isNowPlayingOpen ? (isEn ? 'Hide Now Playing' : 'Скрыть панель «Сейчас играет»') : (isEn ? 'Show Now Playing' : 'Показать панель «Сейчас играет»')}
+            aria-label={isEn ? 'Toggle Now Playing sidebar' : 'Переключить панель «Сейчас играет»'}
+          >
+            <PanelRight size={20} />
+          </button>
+        )}
 
         {/* Three Dots Button for Current Track on Desktop */}
         <button

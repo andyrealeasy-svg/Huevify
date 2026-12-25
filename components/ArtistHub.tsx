@@ -135,6 +135,10 @@ export const ArtistHub = () => {
   const [announcementTime, setAnnouncementTime] = useState("00:00");
   const [distLinkedAnnouncementId, setDistLinkedAnnouncementId] = useState("");
 
+  // Deluxe Release State
+  const [isDeluxe, setIsDeluxe] = useState(false);
+  const [deluxeBaseAlbumId, setDeluxeBaseAlbumId] = useState("");
+
   // Editing Mode
   const [isEditing, setIsEditing] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -584,7 +588,9 @@ export const ArtistHub = () => {
           hideTrackMetadata,
           announcementDate: !publishAnnouncementImmediately && announcementDate ? announcementDate : undefined,
           announcementTime: !publishAnnouncementImmediately && announcementTime ? announcementTime : undefined,
-          linkedAnnouncementId: distLinkedAnnouncementId || undefined
+          linkedAnnouncementId: distLinkedAnnouncementId || undefined,
+          isDeluxe: distType !== 'Single' && isDeluxe ? true : false,
+          deluxeBaseAlbumId: distType !== 'Single' && isDeluxe && deluxeBaseAlbumId ? deluxeBaseAlbumId : undefined
       };
   };
 
@@ -655,6 +661,8 @@ export const ArtistHub = () => {
       setAnnouncementDate(draft.announcementDate || "");
       setAnnouncementTime(draft.announcementTime || "00:00");
       setDistLinkedAnnouncementId(draft.linkedAnnouncementId || "");
+      setIsDeluxe(Boolean(draft.type && draft.type !== 'Single' && draft.isDeluxe));
+      setDeluxeBaseAlbumId(draft.type && draft.type !== 'Single' && draft.isDeluxe ? (draft.deluxeBaseAlbumId || "") : "");
       setLastSavedTime(new Date(draft.lastSaved).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       setView('DISTRIBUTION');
       showNotification(t('resume'), "info");
@@ -960,6 +968,49 @@ export const ArtistHub = () => {
   const paginatedModProfiles = useInfinitePagination(modDashLists.displayProfiles, 25, `mod_prof:${modSearch}:${modSortOrder}:${modTab}:${view}`);
   const paginatedModVerifications = useInfinitePagination(modDashLists.displayVerifications, 25, `mod_ver:${modSearch}:${modSortOrder}:${modTab}:${view}`);
   const paginatedModAllReleases = useInfinitePagination(modAllReleasesMemo, 25, `mod_all_rel:${view}`);
+
+  // Eligible albums / EPs / mixtapes for creating a Deluxe release
+  const availableDeluxeAlbums = useMemo(() => {
+      const targetArtist = (distArtistName || currentArtist?.artistName || '').trim().toLowerCase();
+      const isDeluxeEligibleRelease = (alb: any) => {
+          const normalizedType = (alb.type || '').trim().toLowerCase();
+          if (normalizedType === 'single') return false;
+          if (normalizedType === 'album' || normalizedType === 'ep' || normalizedType === 'mixtape') return true;
+          return !normalizedType && Array.isArray(alb.trackIds) && alb.trackIds.length > 1;
+      };
+
+      const base = albums.filter(alb => {
+          if (alb.isAnnouncement || alb.isUpcoming) return false;
+          if (!isDeluxeEligibleRelease(alb)) return false;
+          if (editingId && (alb.id === editingId || alb.id === `dist_alb_${editingId}`)) return false;
+          return true;
+      });
+
+      const matchesArtist = (alb: any) => {
+          if (!targetArtist) return false;
+          const allArtists = [alb.artist, ...(alb.mainArtists || [])]
+              .map(a => (a || '').trim().toLowerCase())
+              .filter(Boolean);
+          if (allArtists.includes(targetArtist)) return true;
+          if (currentArtist?.id) {
+              const linkedReq = releaseRequests.find(r => r.id === alb.id || `dist_alb_${r.id}` === alb.id);
+              if (linkedReq?.artistId === currentArtist.id) return true;
+          }
+          return false;
+      };
+
+      const filtered = currentModerator
+          ? (targetArtist ? base.filter(matchesArtist) : base)
+          : base.filter(matchesArtist);
+
+      const listToSort = currentModerator && targetArtist && filtered.length === 0 ? base : filtered;
+
+      return [...listToSort].sort((a, b) => {
+          const dateA = a.releaseDate ? new Date(a.releaseDate).getTime() : new Date(a.year || 0, 0, 1).getTime();
+          const dateB = b.releaseDate ? new Date(b.releaseDate).getTime() : new Date(b.year || 0, 0, 1).getTime();
+          return dateB - dateA;
+      });
+  }, [albums, releaseRequests, distArtistName, currentArtist?.artistName, currentArtist?.id, currentModerator, editingId]);
 
   if (!isArtistHubOpen) return null;
 
@@ -1638,7 +1689,9 @@ export const ArtistHub = () => {
               hideTrackMetadata: isAnnouncement ? hideTrackMetadata : false,
               announcementDate: isAnnouncement && !publishAnnouncementImmediately && announcementDate ? announcementDate : undefined,
               announcementTime: isAnnouncement && !publishAnnouncementImmediately && announcementTime ? announcementTime : undefined,
-              linkedAnnouncementId: (!isAnnouncement && distType !== 'Single' && distLinkedAnnouncementId) ? distLinkedAnnouncementId : undefined
+              linkedAnnouncementId: (!isAnnouncement && distType !== 'Single' && distLinkedAnnouncementId) ? distLinkedAnnouncementId : undefined,
+              isDeluxe: distType !== 'Single' && isDeluxe ? true : undefined,
+              deluxeBaseAlbumId: (distType !== 'Single' && isDeluxe && deluxeBaseAlbumId) ? deluxeBaseAlbumId : undefined
           };
 
           if (isEditing && editingId) {
@@ -1715,6 +1768,8 @@ export const ArtistHub = () => {
       setAnnouncementDate("");
       setAnnouncementTime("00:00");
       setDistLinkedAnnouncementId("");
+      setIsDeluxe(false);
+      setDeluxeBaseAlbumId("");
       setIsAddTrackMenuOpen(false);
       setExpandedTrackIdx(null);
       setDraggedTrackIdx(null);
@@ -1898,9 +1953,108 @@ export const ArtistHub = () => {
       setAnnouncementDate(release.announcementDate || "");
       setAnnouncementTime(release.announcementTime || "00:00");
       setDistLinkedAnnouncementId(release.linkedAnnouncementId || "");
+      setIsDeluxe(Boolean(release.type && release.type !== 'Single' && release.isDeluxe));
+      setDeluxeBaseAlbumId(release.type && release.type !== 'Single' && release.isDeluxe ? (release.deluxeBaseAlbumId || "") : "");
 
       setDistStep(1);
       setView('DISTRIBUTION');
+  };
+
+  const handleSelectDeluxeAlbum = (albumId: string) => {
+      setDeluxeBaseAlbumId(albumId);
+      if (!albumId) return;
+
+      const selectedAlb = albums.find(a => a.id === albumId);
+      if (!selectedAlb) return;
+
+      const linkedReq = releaseRequests.find(
+          r => r.id === selectedAlb.id || `dist_alb_${r.id}` === selectedAlb.id
+      );
+
+      const tracksById = new Map<string, Track>();
+      tracks.forEach(tr => {
+          tracksById.set(tr.id, tr);
+          (tr.legacyIds || []).forEach(lid => {
+              if (!tracksById.has(lid)) tracksById.set(lid, tr);
+          });
+      });
+
+      const pulledTracks: DistributionTrack[] = [];
+
+      if (Array.isArray(selectedAlb.trackIds) && selectedAlb.trackIds.length > 0) {
+          selectedAlb.trackIds.forEach((tid, idx) => {
+              const liveTr = tracksById.get(tid);
+              const reqTr =
+                  linkedReq?.tracks?.[idx] ||
+                  linkedReq?.tracks?.find((lt: DistributionTrack) =>
+                      (liveTr?.hueq && (lt.existingHueq || lt.generatedHueq || '').trim().toUpperCase() === liveTr.hueq.trim().toUpperCase()) ||
+                      (liveTr?.title && lt.title && lt.title.trim().toLowerCase() === liveTr.title.trim().toLowerCase())
+                  );
+
+              if (!liveTr && !reqTr) return;
+
+              const rawHueq = (
+                  liveTr?.hueq ||
+                  reqTr?.existingHueq ||
+                  reqTr?.generatedHueq ||
+                  generateHUEQ()
+              ).trim().toUpperCase();
+
+              const resolvedLyrics = liveTr?.lyrics || reqTr?.lyrics;
+              const resolvedSyncedLyrics =
+                  (liveTr?.syncedLyrics && liveTr.syncedLyrics.length > 0)
+                      ? liveTr.syncedLyrics
+                      : (reqTr?.syncedLyrics && reqTr.syncedLyrics.length > 0)
+                          ? reqTr.syncedLyrics
+                          : undefined;
+
+              pulledTracks.push({
+                  id: liveTr?.id || reqTr?.id || (rawHueq ? getTrackIdFromHueq(rawHueq) : `deluxe_trk_${selectedAlb.id}_${idx}`),
+                  legacyIds: liveTr?.legacyIds || reqTr?.legacyIds,
+                  title: liveTr?.title || reqTr?.title || '',
+                  explicit: Boolean(liveTr?.explicit ?? reqTr?.explicit),
+                  feat: liveTr?.feat || reqTr?.feat,
+                  mainArtists: Array.isArray(liveTr?.mainArtists)
+                      ? [...liveTr.mainArtists]
+                      : Array.isArray(reqTr?.mainArtists)
+                          ? [...reqTr.mainArtists]
+                          : [],
+                  genre: liveTr?.genre || reqTr?.genre || selectedAlb.genre || distGenre,
+                  fileUrl: liveTr?.url || reqTr?.fileUrl || '',
+                  duration: liveTr?.duration || reqTr?.duration || 180,
+                  existingHueq: rawHueq,
+                  generatedHueq: reqTr?.generatedHueq || rawHueq,
+                  artist: liveTr?.artist || reqTr?.artist || selectedAlb.artist,
+                  isEmpty: Boolean(liveTr?.isUnreleased || reqTr?.isEmpty || reqTr?.isUnreleased || !(liveTr?.url || reqTr?.fileUrl)),
+                  isUnreleased: Boolean(liveTr?.isUnreleased || reqTr?.isUnreleased),
+                  lyrics: resolvedLyrics,
+                  syncedLyrics: resolvedSyncedLyrics,
+                  plays: liveTr?.plays ?? reqTr?.plays ?? 0
+              });
+          });
+      } else if (linkedReq && Array.isArray(linkedReq.tracks) && linkedReq.tracks.length > 0) {
+          linkedReq.tracks.forEach((reqTr, idx) => {
+              const rawHueq = (reqTr.existingHueq || reqTr.generatedHueq || generateHUEQ()).trim().toUpperCase();
+              pulledTracks.push({
+                  ...reqTr,
+                  id: reqTr.id || getTrackIdFromHueq(rawHueq) || `deluxe_trk_${selectedAlb.id}_${idx}`,
+                  existingHueq: rawHueq,
+                  generatedHueq: reqTr.generatedHueq || rawHueq
+              });
+          });
+      }
+
+      if (pulledTracks.length > 0) {
+          const sessionId = ++distEditSessionRef.current;
+          setDistTracks(pulledTracks);
+          hydrateDistTracksFromSupabase(pulledTracks, selectedAlb.id, sessionId);
+          showNotification(
+              `Треклист подтянут: ${pulledTracks.length} ${pulledTracks.length === 1 ? 'трек' : pulledTracks.length < 5 ? 'трека' : 'треков'} из «${selectedAlb.title}»`,
+              "success"
+          );
+      } else {
+          showNotification(`В релизе «${selectedAlb.title}» пока нет треков для импорта`, "info");
+      }
   };
 
   // --- RENDERERS ---
@@ -4182,9 +4336,141 @@ export const ArtistHub = () => {
 
                           <CustomSelect
                               value={distType}
-                              onChange={val => setDistType(val as any)}
+                              onChange={val => {
+                                  const nextType = val as ReleaseType;
+                                  setDistType(nextType);
+                                  if (nextType === 'Single') {
+                                      setIsDeluxe(false);
+                                      setDeluxeBaseAlbumId("");
+                                  }
+                              }}
                               options={isAnnouncement ? ['EP', 'Album', 'Mixtape'] : ['Single', 'EP', 'Album', 'Mixtape']}
                           />
+
+                          {/* Deluxe Release Option (Album, EP, Mixtape) */}
+                          {['Album', 'EP', 'Mixtape'].includes(distType) && (() => {
+                              const selectedDeluxeAlb = deluxeBaseAlbumId
+                                  ? availableDeluxeAlbums.find(a => a.id === deluxeBaseAlbumId) || albums.find(a => a.id === deluxeBaseAlbumId)
+                                  : undefined;
+
+                              return (
+                                  <div className={`relative rounded-xl border transition-all duration-200 ${
+                                      isDeluxe
+                                          ? 'z-30 bg-primary/5 border-primary/35 shadow-sm'
+                                          : isLiquidGlass
+                                              ? 'max-md:bg-white/[0.05] max-md:border-white/15 md:bg-background/70 md:border-surface-highlight hover:border-white/20'
+                                              : 'bg-background/70 border-surface-highlight hover:border-white/20'
+                                  }`}>
+                                      <div
+                                          role="checkbox"
+                                          aria-checked={isDeluxe}
+                                          tabIndex={0}
+                                          onClick={() => {
+                                              const next = !isDeluxe;
+                                              setIsDeluxe(next);
+                                              if (!next) {
+                                                  setDeluxeBaseAlbumId("");
+                                              }
+                                          }}
+                                          onKeyDown={(e) => {
+                                              if (e.key === 'Enter' || e.key === ' ') {
+                                                  e.preventDefault();
+                                                  const next = !isDeluxe;
+                                                  setIsDeluxe(next);
+                                                  if (!next) {
+                                                      setDeluxeBaseAlbumId("");
+                                                  }
+                                              }
+                                          }}
+                                          className="flex items-center justify-between gap-3 p-3 cursor-pointer select-none"
+                                      >
+                                          <div className="min-w-0">
+                                              <div className="text-sm font-bold text-white leading-tight">
+                                                  Это делюкс
+                                              </div>
+                                              <div className="text-xs text-secondary mt-0.5 leading-snug">
+                                                  Автоматически подтянет треклист выбранного альбома
+                                              </div>
+                                          </div>
+                                          <div className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                                              isDeluxe
+                                                  ? 'bg-white border-white text-black'
+                                                  : 'border-white/30 bg-white/5'
+                                          }`}>
+                                              {isDeluxe && <Check size={14} className="stroke-[3]" />}
+                                          </div>
+                                      </div>
+
+                                      {isDeluxe && (
+                                          <div className="px-3 pb-3 pt-2.5 border-t border-white/10 flex flex-col gap-2">
+                                              <label className="text-[11px] font-bold uppercase tracking-wider text-secondary">
+                                                  Выбор альбома
+                                              </label>
+                                              {availableDeluxeAlbums.length === 0 ? (
+                                                  <div className="text-xs text-secondary/80 bg-black/25 border border-white/10 rounded-lg px-3 py-2.5">
+                                                      Нет подходящих альбомов, EP или микстейпов для делюкс-издания.
+                                                  </div>
+                                              ) : (
+                                                  <CustomSelect
+                                                      value={deluxeBaseAlbumId}
+                                                      onChange={handleSelectDeluxeAlbum}
+                                                      placeholder="Выберите альбом..."
+                                                      searchable={true}
+                                                      searchPlaceholder="Поиск по названию или артисту..."
+                                                      emptyText="Альбомы не найдены"
+                                                      buttonClassName={isLiquidGlass ? 'max-md:bg-white/[0.07] max-md:border-white/15 max-md:rounded-xl md:bg-background md:border-surface-highlight' : 'bg-background border-surface-highlight'}
+                                                      options={availableDeluxeAlbums.map(alb => {
+                                                          const cover = getAlbumCover ? getAlbumCover(alb.id) : (alb.covers?.[0] || '');
+                                                          const trackCount = alb.trackIds?.length || 0;
+                                                          const metaParts = [
+                                                              alb.type || 'Album',
+                                                              alb.year || null,
+                                                              trackCount > 0 ? `${trackCount} тр.` : null,
+                                                          ].filter(Boolean).join(' • ');
+                                                          return {
+                                                              value: alb.id,
+                                                              label: `${alb.title} (${metaParts})`,
+                                                              searchText: `${alb.title} ${alb.artist || ''} ${(alb.mainArtists || []).join(' ')} ${alb.year || ''}`,
+                                                              icon: cover ? (
+                                                                  <img
+                                                                      src={cover}
+                                                                      alt={alb.title}
+                                                                      className="w-6 h-6 rounded object-cover shrink-0 ring-1 ring-white/10"
+                                                                  />
+                                                              ) : (
+                                                                  <div className="w-6 h-6 rounded bg-surface flex items-center justify-center shrink-0 text-secondary">
+                                                                      <ListMusic size={13} />
+                                                                  </div>
+                                                              )
+                                                          };
+                                                      })}
+                                                  />
+                                              )}
+
+                                              {selectedDeluxeAlb && (
+                                                  <div className="flex items-center justify-between gap-2 text-xs text-secondary bg-black/25 border border-white/10 rounded-lg px-2.5 py-2">
+                                                      <span className="truncate flex items-center gap-1.5">
+                                                          <Check size={13} className="text-primary shrink-0" />
+                                                          <span className="truncate">
+                                                              Треклист из <span className="text-white font-semibold">«{selectedDeluxeAlb.title}»</span> в списке ({distTracks.length})
+                                                          </span>
+                                                      </span>
+                                                      <button
+                                                          type="button"
+                                                          onClick={() => handleSelectDeluxeAlbum(selectedDeluxeAlb.id)}
+                                                          className="text-[11px] font-bold text-primary hover:text-white transition shrink-0 flex items-center gap-1"
+                                                      >
+                                                          <RotateCcw size={12} />
+                                                          <span>Обновить</span>
+                                                      </button>
+                                                  </div>
+                                              )}
+                                          </div>
+                                      )}
+                                  </div>
+                              );
+                          })()}
+
                           <CustomSelect
                               value={normalizeClassicGenre(distGenre)}
                               onChange={val => setDistGenre(val)}

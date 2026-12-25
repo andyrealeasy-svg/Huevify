@@ -1258,11 +1258,20 @@ return Boolean(data);
     if (!supabase || !userId) return null;
     return dedupeRequest(`user_prefs:${userId}`, async () => {
       try {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('user_preferences')
-          .select('user_id, liked_tracks, liked_album_ids, followed_artists, recently_played, settings')
+          .select('user_id, liked_tracks, liked_album_ids, followed_artists, blocked_artists, blocked_tracks, recently_played, settings')
           .eq('user_id', userId)
           .maybeSingle();
+        if (error && (error.code === '42703' || error.code === 'PGRST204' || (error.message && error.message.includes('blocked_')))) {
+          const fallback = await supabase
+            .from('user_preferences')
+            .select('user_id, liked_tracks, liked_album_ids, followed_artists, recently_played, settings')
+            .eq('user_id', userId)
+            .maybeSingle();
+          data = fallback.data as any;
+          error = fallback.error;
+        }
         if (error) {
           console.warn('Supabase fetchUserPreferences error:', error.message);
           return null;
@@ -1271,6 +1280,8 @@ return Boolean(data);
           return {
             likedAlbumIds: [],
             followedArtists: [],
+            blockedArtists: [],
+            blockedTracks: [],
             recentlyPlayed: [],
             settings: null,
             likedTracks: []
@@ -1279,6 +1290,8 @@ return Boolean(data);
         return {
           likedAlbumIds: data.liked_album_ids || [],
           followedArtists: data.followed_artists || [],
+          blockedArtists: (data as any).blocked_artists || [],
+          blockedTracks: (data as any).blocked_tracks || [],
           recentlyPlayed: data.recently_played || [],
           settings: data.settings || null,
           likedTracks: data.liked_tracks || data.settings?.liked_tracks || []
@@ -1293,6 +1306,8 @@ return Boolean(data);
   async saveUserPreferences(userId: string, prefs: {
     likedAlbumIds?: string[];
     followedArtists?: string[];
+    blockedArtists?: string[];
+    blockedTracks?: string[];
     recentlyPlayed?: any[];
     settings?: any;
     likedTracks?: string[];
@@ -1305,6 +1320,8 @@ return Boolean(data);
       };
       if (prefs.likedAlbumIds !== undefined) row.liked_album_ids = prefs.likedAlbumIds;
       if (prefs.followedArtists !== undefined) row.followed_artists = prefs.followedArtists;
+      if (prefs.blockedArtists !== undefined) row.blocked_artists = prefs.blockedArtists;
+      if (prefs.blockedTracks !== undefined) row.blocked_tracks = prefs.blockedTracks;
       if (prefs.recentlyPlayed !== undefined) row.recently_played = prefs.recentlyPlayed;
       if (prefs.settings !== undefined) {
         const { data: existingRow } = await supabase
@@ -1656,38 +1673,122 @@ return Boolean(data);
   },
 
 async fetchUserListeningHistory(
-userId: string,
-sinceISO: string,
-limit: number = 1000
+  userId: string,
+  sinceISO?: string,
+  limit: number = 5000
 ): Promise<Array<{ trackId: string; timestamp: number }> | null> {
-if (!supabase || !userId) return null;
-return dedupeRequest(`user_history:${userId}:${sinceISO}:${limit}`, async () => {
-try {
-const { data, error } = await supabase
-  .from('track_play_logs')
-  .select('track_id, created_at')
-  .eq('user_id', userId)
-  .gte('created_at', sinceISO)
-  .order('created_at', { ascending: false })
-  .limit(Math.max(1, Math.min(1000, Math.floor(limit))));
+  if (!supabase || !userId) return null;
+  const safeLimit = Math.max(1, Math.min(5000, Math.floor(limit)));
+  const cacheKey = `user_history:${userId}:${sinceISO || 'all'}:${safeLimit}`;
+  return dedupeRequest(cacheKey, async () => {
+    try {
+      const candidateUserIds = Array.from(
+        new Set(
+          [
+            userId,
+            `user_${userId}`,
+            ...(userId.startsWith('user_') ? [userId.slice(5)] : []),
+          ].filter(Boolean)
+        )
+      );
+      const pageSize = Math.min(1000, safeLimit);
+      const maxPages = Math.ceil(safeLimit / pageSize);
+      const results: Array<{ trackId: string; timestamp: number }> = [];
 
-if (error) {
-  console.warn('Supabase fetchUserListeningHistory error:', error.message);
-  return null;
-}
+      for (let page = 0; page < maxPages; page++) {
+        const from = page * pageSize;
+        const to = Math.min(from + pageSize, safeLimit) - 1;
+        let query = supabase
+          .from('track_play_logs')
+          .select('track_id, created_at')
+          .in('user_id', candidateUserIds)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to);
 
-return (data || [])
-  .filter((row: any) => row.track_id && row.created_at)
-  .map((row: any) => ({
-    trackId: String(row.track_id),
-    timestamp: Date.parse(row.created_at)
-  }))
-  .filter((entry: { trackId: string; timestamp: number }) => Number.isFinite(entry.timestamp));
-} catch (e) {
-console.warn('Supabase fetchUserListeningHistory failed:', e);
-return null;
-}
-});
+        if (sinceISO) {
+          query = query.gte('created_at', sinceISO);
+        }
+
+        const { data, error } = await query;
+
+        if (error) {
+          console.warn('Supabase fetchUserListeningHistory error:', error.message);
+          return page === 0 ? null : results;
+        }
+
+        const rows = data || [];
+        for (const row of rows as any[]) {
+          if (!row?.track_id || !row?.created_at) continue;
+          const ts = Date.parse(row.created_at);
+          if (!Number.isFinite(ts)) continue;
+          results.push({ trackId: String(row.track_id), timestamp: ts });
+        }
+
+        if (rows.length < to - from + 1 || results.length >= safeLimit) break;
+      }
+
+      return results;
+    } catch (e) {
+      console.warn('Supabase fetchUserListeningHistory failed:', e);
+      return null;
+    }
+  });
+},
+
+async fetchUserAllTimeTrackPlayCounts(
+  userId: string
+): Promise<Record<string, number> | null> {
+  if (!supabase || !userId) return null;
+  return dedupeRequest(`user_alltime_counts:${userId}`, async () => {
+    try {
+      const candidateUserIds = Array.from(
+        new Set(
+          [
+            userId,
+            `user_${userId}`,
+            ...(userId.startsWith('user_') ? [userId.slice(5)] : []),
+          ].filter(Boolean)
+        )
+      );
+      const pageSize = 1000;
+      const maxPages = 50; // up to 50,000 plays per user
+      const counts: Record<string, number> = {};
+      let loadedAny = false;
+
+      for (let page = 0; page < maxPages; page++) {
+        const from = page * pageSize;
+        const to = from + pageSize - 1;
+        const { data, error } = await supabase
+          .from('track_play_logs')
+          .select('track_id')
+          .in('user_id', candidateUserIds)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to);
+
+        if (error) {
+          console.warn('Supabase fetchUserAllTimeTrackPlayCounts error:', error.message);
+          return page === 0 ? null : (loadedAny ? counts : null);
+        }
+
+        const rows = data || [];
+        loadedAny = true;
+        for (const row of rows as any[]) {
+          const tid = row?.track_id ? String(row.track_id) : '';
+          if (!tid) continue;
+          counts[tid] = (counts[tid] || 0) + 1;
+        }
+
+        if (rows.length < pageSize) break;
+      }
+
+      return counts;
+    } catch (e) {
+      console.warn('Supabase fetchUserAllTimeTrackPlayCounts failed:', e);
+      return null;
+    }
+  });
 },
 
   async saveTrackPlays(playsMap: Record<string, number>): Promise<boolean> {
