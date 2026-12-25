@@ -564,7 +564,6 @@ export const Search = () => {
           }`}
           value={query}
           onChange={e => setQuery(e.target.value)}
-          autoFocus
         />
       </div>
 
